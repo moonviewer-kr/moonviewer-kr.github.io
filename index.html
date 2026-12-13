@@ -144,6 +144,31 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;justify-content:space-bet
 .float a{min-height:44px;display:flex;align-items:center;padding:0 16px;border-radius:999px;background:var(--card);border:1px solid var(--line);text-decoration:none;font-size:14px;font-weight:700;box-shadow:0 8px 20px -8px rgba(0,0,0,.5)}
 .float a.k{background:var(--acc);color:#fff;border-color:transparent}
 @media (max-width:600px){.float{display:none}}
+/* 회원 */
+.acct{display:flex;gap:8px;align-items:center;flex:none}
+.acct .who{color:var(--soft);font-size:14px;white-space:nowrap}
+.acct .btn{min-height:40px;padding:0 14px}
+@media (max-width:900px){.acct{margin-left:auto}.acct [data-open=login],.acct .who{display:none}}
+dialog{border:1px solid var(--line);border-radius:18px;background:var(--card);color:var(--ink);padding:0;width:min(440px,calc(100vw - 32px));box-shadow:0 30px 80px -20px rgba(0,0,0,.7)}
+dialog::backdrop{background:rgba(5,9,20,.65)}
+.dlg{padding:26px}
+.tabs{display:flex;gap:6px;margin-bottom:18px;background:var(--bg);padding:4px;border-radius:12px}
+.tabs button{flex:1;min-height:44px;border:0;border-radius:9px;background:none;color:var(--soft);font:inherit;font-weight:700;cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--card);color:var(--ink)}
+.dlg form{display:grid;gap:12px}
+.dlg label{display:grid;gap:6px;font-size:14px;color:var(--soft)}
+.dlg input[type=text],.dlg input[type=email],.dlg input[type=password]{min-height:46px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 12px;font:16px "Noto Sans KR",sans-serif}
+.dlg input:focus-visible,.dlg button:focus-visible{outline:3px solid var(--sky);outline-offset:1px}
+.agree{display:flex!important;grid-template-columns:none;gap:10px!important;align-items:flex-start;color:var(--ink)!important}
+.agree input{width:20px;height:20px;margin-top:2px;flex:none}
+.dlg details{padding:2px 14px;border-radius:10px;font-size:14px}
+.dlg details summary{padding:10px 0;font-weight:500}
+.dlg details p{padding:0 0 10px;font-size:13.5px}
+.msg{min-height:22px;font-size:14px;color:var(--acc)}
+.msg.ok{color:#3fbf7f}
+.dlg .btn{width:100%;justify-content:center}
+.dlg .x{float:right;background:none;border:0;color:var(--soft);font-size:26px;line-height:1;cursor:pointer;min-width:44px;min-height:44px;margin:-14px -14px 0 0}
+.lead.why{font-size:15px;margin:-4px 0 14px}
 </style>
 </head>
 <body>
@@ -157,7 +182,10 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;justify-content:space-bet
     <nav aria-label="메뉴">
       <a href="#about">소개</a><a href="#features">특징</a><a href="#how">연결 방식</a><a href="#tech">핵심 기술</a><a href="#uses">활용</a><a href="#download">다운로드</a><a href="#faq">자주 묻는 질문</a><a href="#contact">문의</a>
     </nav>
-    <a class="btn main" href="#download">베타 받기</a>
+    <div class="acct" id="acct">
+      <button class="btn ghost" type="button" data-open="login">로그인</button>
+      <button class="btn main" type="button" data-open="signup">회원가입</button>
+    </div>
   </div>
 </header>
 
@@ -246,7 +274,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;justify-content:space-bet
           <dt>요금</dt><dd>베타 기간 무료</dd>
         </dl>
         <div class="cta"><a class="btn main dl" data-k="exe" href="#download">설치 프로그램 (.exe)</a><a class="btn ghost dl" data-k="zip" href="#download">압축 파일 (.zip)</a></div>
-        <p class="note" id="dl-note">exe 380KB · zip 180KB</p>
+        <p class="note" id="dl-note">exe 380KB · zip 180KB · 회원만 받을 수 있습니다 (가입은 1분)</p>
       </div>
       <ol class="steps">
         <li><span>1</span><div><h3>중계 PC에 먼저 설치</h3><p><b>MoonViewer_Setup.exe</b>를 더블클릭하고 <b>1) 중계 PC</b>를 고릅니다. Tailscale 로그인 창이 뜨면 로그인합니다.</p></div></li>
@@ -285,11 +313,46 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;justify-content:space-bet
   </div>
 </footer>
 
+<dialog id="auth" aria-label="회원">
+  <div class="dlg">
+    <button class="x" type="button" id="auth-x" aria-label="닫기">×</button>
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" id="t-signup" aria-selected="true">회원가입</button>
+      <button type="button" role="tab" id="t-login" aria-selected="false">로그인</button>
+    </div>
+    <p class="lead why" id="auth-why" hidden></p>
+    <form id="f-signup" novalidate>
+      <label>이름 (별명도 괜찮습니다)<input type="text" id="su-name" autocomplete="nickname" maxlength="30" required></label>
+      <label>아이디 (이메일)<input type="email" id="su-email" autocomplete="email" required></label>
+      <label>비밀번호 (8자 이상)<input type="password" id="su-pw" autocomplete="new-password" minlength="8" required></label>
+      <label>비밀번호 확인<input type="password" id="su-pw2" autocomplete="new-password" minlength="8" required></label>
+      <label class="agree"><input type="checkbox" id="su-agree"> <span>개인정보 수집·이용에 동의합니다 (필수)</span></label>
+      <details>
+        <summary>개인정보 수집·이용 안내</summary>
+        <p>수집 항목: 이메일, 이름(별명), 비밀번호(암호화되어 저장되며 운영자도 볼 수 없음), 설치 파일 받은 기록</p>
+        <p>이용 목적: 회원 확인, 베타 테스트 안내와 문의 응대, 설치 파일 배포 관리</p>
+        <p>보관 기간: 탈퇴하거나 베타 테스트가 끝나면 지체 없이 삭제</p>
+        <p>처리 위탁·국외 이전: 회원 정보는 Supabase Inc.(미국)의 서버(인도 뭄바이)에 저장됩니다.</p>
+        <p>동의하지 않을 수 있으며, 이 경우 가입과 설치 파일 받기를 할 수 없습니다.</p>
+      </details>
+      <p class="msg" id="su-msg" role="status"></p>
+      <button class="btn main" type="submit" id="su-go">가입하기</button>
+    </form>
+    <form id="f-login" novalidate hidden>
+      <label>아이디 (이메일)<input type="email" id="li-email" autocomplete="email" required></label>
+      <label>비밀번호<input type="password" id="li-pw" autocomplete="current-password" required></label>
+      <p class="msg" id="li-msg" role="status"></p>
+      <button class="btn main" type="submit" id="li-go">로그인</button>
+    </form>
+  </div>
+</dialog>
+
 <div class="float" aria-label="빠른 메뉴">
   <a href="#faq">자주 묻는 질문</a>
   <a class="k" href="#contact">문의하기</a>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.110.0/dist/umd/supabase.js"></script>
 <script>
 {
   const DOWNLOAD = { exe: "https://moonviewer-kr.github.io/download/MoonViewer_Setup.exe", zip: "https://moonviewer-kr.github.io/download/MoonViewer.zip" };                   // 설치 파일을 올린 주소 (예: GitHub Releases) — 비어 있으면 '준비 중'
@@ -345,6 +408,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;justify-content:space-bet
   const faq = [
     ["정말 무료인가요?", "베타 기간에는 무료입니다. 정식 출시 때 요금이 정해지면 미리 알려 드립니다."],
         ["공유기 포트를 열어야 하나요?", "아니요. PC끼리는 Tailscale 사설망으로 연결되어 포트를 열지 않습니다. 모든 PC를 같은 Tailscale 계정으로 로그인하면 됩니다."],
+    ["가입은 왜 하나요?", "베타 기간에 누가 써 보고 있는지 알고, 새 버전이나 문제 소식을 전하기 위해서입니다. 이메일과 이름만 받고, 비밀번호는 암호화되어 운영자도 볼 수 없습니다. 언제든 로그인 후 [탈퇴]로 지울 수 있습니다."],
     ["보안은 괜찮나요?", "같은 Tailscale 계정의 PC끼리만 서로 보이고, 문뷰 연결에는 내 중계 PC가 만든 암호가 따로 필요합니다. 내려받은 파일에는 암호가 없고, 중계 PC를 설치할 때 새로 만들어집니다. 그 뒤로는 설치 폴더에 암호가 들어 있으니 단톡방이나 공개된 곳에 올리지 마세요. 지금 지인 테스트로 보안 점검을 받고 있습니다."],
     ["다른 사람 PC와 섞이지 않나요?", "섞이지 않습니다. 사람마다 자기 중계 PC와 자기 Tailscale 계정을 쓰므로, 내 바둑판에는 내 PC만 보입니다."],
     ["백신이나 Windows가 경고해요.", "베타 설치 파일에는 아직 회사 서명이 없어 'Windows의 PC 보호' 창이 뜰 수 있습니다. 이 페이지에서 받은 파일이 맞으면 [추가 정보] → [실행]을 누르세요. 원격 조작 프로그램이라 일부 백신도 확인을 요청할 수 있습니다."],
@@ -357,10 +421,107 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;justify-content:space-bet
   const note = document.getElementById("dl-note");
   for (const b of document.querySelectorAll("a.dl")) {
     const url = DOWNLOAD[b.dataset.k];
-    if (url) { b.href = url; b.setAttribute("download", ""); }
+    if (url) {
+      b.href = url;
+      b.addEventListener("click", async e => {             // 회원만 — 받은 기록을 남기고 받는다
+        e.preventDefault();
+        if (!me) { openAuth("signup", "설치 파일은 회원만 받을 수 있습니다. 1분이면 가입됩니다."); return; }
+        try { await sb.from("downloads").insert({ file: b.dataset.k }); } catch (_) {}
+        location.href = url;
+      });
+    }
     else { b.setAttribute("aria-disabled", "true"); b.addEventListener("click", e => e.preventDefault()); }
   }
-  if (DOWNLOAD.exe) note.textContent = "exe 380KB · zip 180KB. 서명이 없는 베타라 'Windows의 PC 보호' 창이 뜨면 [추가 정보] → [실행]을 누르세요.";
+  const NOTE_IN = "exe 380KB · zip 180KB. 서명이 없는 베타라 'Windows의 PC 보호' 창이 뜨면 [추가 정보] → [실행]을 누르세요.";
+  const NOTE_OUT = note.textContent;
+
+  // ── 회원 (Supabase) ──
+  const SB_URL = "https://tfinqtcfqnhuqxkrdwgg.supabase.co";
+  const SB_KEY = "sb_publishable_ffsFbQHGP6uSOqLkmiXEAQ_jImS93uG";   // 공개용 열쇠 (사이트에 넣는 것이 정상)
+  const sb = window.supabase ? window.supabase.createClient(SB_URL, SB_KEY) : null;
+  let me = null;
+  const $ = id => document.getElementById(id);
+  const dlg = $("auth");
+  const KO = [
+    [/already registered|already been registered|already exists/i, "이미 가입된 이메일입니다. 로그인해 주세요."],
+    [/invalid login credentials/i, "아이디(이메일) 또는 비밀번호가 맞지 않습니다."],
+    [/rate limit|too many/i, "잠시 너무 많이 시도했습니다. 몇 분 뒤 다시 해 주세요."],
+    [/password should be|weak/i, "비밀번호가 너무 쉽습니다. 더 길거나 섞인 비밀번호로 해 주세요."],
+    [/invalid.*email|email.*invalid/i, "이메일 주소를 다시 확인해 주세요."],
+    [/failed to fetch|network/i, "인터넷 연결을 확인해 주세요."]
+  ];
+  const ko = err => { const m = String(err && err.message || err); for (const [r, t] of KO) if (r.test(m)) return t; return "문제가 생겼습니다: " + m; };
+
+  function tab(which) {
+    const su = which === "signup";
+    $("t-signup").setAttribute("aria-selected", su); $("t-login").setAttribute("aria-selected", !su);
+    $("f-signup").hidden = !su; $("f-login").hidden = su;
+    (su ? $("su-name") : $("li-email")).focus();
+  }
+  function openAuth(which, why) {
+    if (!sb) { alertBox(); return; }
+    $("auth-why").textContent = why || ""; $("auth-why").hidden = !why;
+    $("su-msg").textContent = ""; $("li-msg").textContent = "";
+    dlg.showModal(); tab(which);
+  }
+  function alertBox() { note.textContent = "회원 기능을 불러오지 못했습니다. 새로고침해 주세요."; }
+  $("t-signup").addEventListener("click", () => tab("signup"));
+  $("t-login").addEventListener("click", () => tab("login"));
+  $("auth-x").addEventListener("click", () => dlg.close());
+  document.addEventListener("click", e => { const o = e.target.closest("[data-open]"); if (o) openAuth(o.dataset.open); });
+
+  function paint() {
+    const a = $("acct");
+    if (me) {
+      const nm = (me.user_metadata && me.user_metadata.name) || me.email;
+      a.innerHTML = '<span class="who"></span><button class="btn ghost" type="button" id="out">로그아웃</button><button class="btn ghost" type="button" id="bye">탈퇴</button>';
+      a.querySelector(".who").textContent = nm + "님";
+      $("out").addEventListener("click", () => sb.auth.signOut());
+      $("bye").addEventListener("click", async () => {
+        if (!$("bye").dataset.sure) { $("bye").dataset.sure = 1; $("bye").textContent = "정말 탈퇴? 한 번 더"; return; }
+        const { error } = await sb.rpc("mv_delete_me");
+        if (error) { $("bye").textContent = "탈퇴 실패"; return; }
+        await sb.auth.signOut();
+      });
+      note.textContent = NOTE_IN;
+    } else {
+      a.innerHTML = '<button class="btn ghost" type="button" data-open="login">로그인</button><button class="btn main" type="button" data-open="signup">회원가입</button>';
+      note.textContent = NOTE_OUT;
+    }
+  }
+
+  $("f-signup").addEventListener("submit", async e => {
+    e.preventDefault();
+    const name = $("su-name").value.trim(), email = $("su-email").value.trim(), pw = $("su-pw").value, msg = $("su-msg");
+    msg.className = "msg";
+    if (!name) return msg.textContent = "이름을 넣어 주세요.";
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return msg.textContent = "이메일 주소를 다시 확인해 주세요.";
+    if (pw.length < 8) return msg.textContent = "비밀번호는 8자 이상으로 해 주세요.";
+    if (pw !== $("su-pw2").value) return msg.textContent = "비밀번호 확인이 다릅니다.";
+    if (!$("su-agree").checked) return msg.textContent = "개인정보 수집·이용에 동의해야 가입할 수 있습니다.";
+    $("su-go").disabled = true; msg.textContent = "가입하는 중…";
+    const { data, error } = await sb.auth.signUp({ email, password: pw, options: { data: { name } } });
+    $("su-go").disabled = false;
+    if (error) return msg.textContent = ko(error);
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) return msg.textContent = ko("already registered");
+    msg.className = "msg ok"; msg.textContent = "가입되었습니다. 환영합니다!";
+    setTimeout(() => dlg.close(), 900);
+  });
+  $("f-login").addEventListener("submit", async e => {
+    e.preventDefault();
+    const msg = $("li-msg"); msg.className = "msg";
+    $("li-go").disabled = true; msg.textContent = "로그인하는 중…";
+    const { error } = await sb.auth.signInWithPassword({ email: $("li-email").value.trim(), password: $("li-pw").value });
+    $("li-go").disabled = false;
+    if (error) return msg.textContent = ko(error);
+    msg.className = "msg ok"; msg.textContent = "로그인되었습니다.";
+    setTimeout(() => dlg.close(), 600);
+  });
+
+  if (sb) {
+    sb.auth.onAuthStateChange((_ev, session) => { me = session ? session.user : null; paint(); });
+    sb.auth.getSession().then(({ data }) => { me = data.session ? data.session.user : null; paint(); });
+  }
 }
 </script>
 </body>

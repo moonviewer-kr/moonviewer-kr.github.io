@@ -1,0 +1,7791 @@
+# -*- coding: utf-8 -*-
+"""MoonView — 내 PC 여러 대를 한 화면에 (상황판 + Moonlight 로 조작)
+
+    python moonview.py hub      중계 — 늘 켜두는 PC 한 대
+    python moonview.py agent    보여줄 PC (22대) — 중계로 먼저 접속해 간다
+    python moonview.py view     보는 쪽 (집·회사) — 중계로 접속해 바둑판을 본다
+
+모든 PC 가 Tailscale 로 묶여 있으면 공유기 포트를 열 필요가 없다 — hub 에 중계 PC 의
+Tailscale 주소(100.x.x.x)를 적는다. 바둑판 칸을 두 번 누르면 큰 창이 바로 뜨고 거기서 바로 조작한다.
+고화질(Moonlight) 미리 연결은 기본으로 꺼둠 — moonview.json 에 "warm": true 로 켤 수 있다.
+
+설정은 같은 폴더의 moonview.json. 암호(token)는 중계가 처음 켜질 때 만들어지고,
+수신·보는 쪽은 그 값을 그대로 복사해 넣어야 붙는다.
+"""
+import sys, os, io, json, socket, struct, threading, time, hmac, secrets, base64
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CFG_PATH = os.path.join(HERE, "moonview.json")
+# 프로그램 마크 (12-10 사용자 선택 D안: 파란 모니터 + 흰 초승달, 옆 아이콘과 높이 맞게 칸 꽉 채움 — 그림·.ico 는 Desktop\MoonView\아이콘)
+ICON_PNG = [
+    "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAGqUlEQVR42oWWX6hdRxXGf2tm9vmXc3Nv06a5Gu1tG1sjlRprKRLwQUF9qCCCefBJDLUtgm2wQqEiJwf0oX0xjVo12FqsD2LxQZQqRRBMfYgWI60a1LQYKaVpc2+S+++cs/fMLB9m73P3OffcdsMws2fPrO9b3/r27C2oCiL6gav6oBjuZ8ABk+PEIxJAPEgA47fGE3Nh+/zM5x41EW+UVyTnh789Jo+jKoKq3HKJU9kC9+hlkOHsgFUwE8AGwIP6tydhtsDHcxbIHPir/Ph3j3Cv3HJRv2oXOBnfxEuBNRGZFcyWwMNRam2FrkAoakA7Eaj3BWoiod3BFRs8IAde01eNZYlNkICZlZEL4AsYjOD9bfjk9bDUhu++DKsDcHF7pjuWLYBRYuZACi44zVmKASM1WSnHlFlvjGBB4JGD8Ln90LJw3x/h4irMCWgxuafqp2MRAAUBwwgElpwWmPpGrW0wAdZHcFMTTt0BN3cB4MRL8Nyr8O4G+DytmwafiFXFAwSQRAIDxmk+g3Up16iAPQI/uRPe2wGvsJbDs/+CaySB4yH6GomdkilBJ5rCNgLjYAEGAzhRgo8CNC28eBHeuAILFmKRiE6DTcfaCVwAp8X2jRJgbQh3LcDd+yEoWEnyn18GPwLNytrPqvc4joLKTOCqJQWm6xdhNITP7k+gWi6G9CZoDqqzCGh5r6mpYNASuE5EagpMlUA8+ACdCHfsSaCmJAFwXaskgJL2alkCTSYpCRjA1ICEGoExGamVoMokpMOlK3B9O4EKWxIc2gfNGIgj0EK3E6jcrgJV9giClmTKcblmWwk0pMBiwEglPBhJsn9wET60V/nrfyO7nRJLFaLXKcPNynhSfkEwmidAzRXNI5oHpIisbwauDnXsAYCoichDnzCEoSeOAuIDmgcoIoSIxIhERWLExIgELefK+ek1mqcAmge0CMQ8YH1gdS1w7s2YzFYysCaROHzA8M3PZFxa8eSDgIsRoxGrCdRqxBHBR7QCDLEGvnVvtNgCT30kluPf/NNTq8K4FCHClz+ecfKLLTomsrzi2dwIFKNIkUeGm4HLlwNGlbZNRKqME3BNlb2nNjV9gBTxWn5EUh8L5ff37+LgPkOISQGmynHxcuSXp3PO/KPgrZUIERY6hjsPOg7eYHn8mQEEcCJYTZ9ji+AAqyB7v7eudfCqd1FZX48cXnL86itzSAlaJzFNapgr3kO3k2R76LE1zpwtmO8YJG6BW8BpGht8TKATLRJzZT4T/nQu54Fn1kESmA8QY/KFKT3hA4QAzUzodgQFjn9/gxf+UjDfEajAtdbK88WZWtap1/JnQgke9rSEn58esrwc+NYXuhxYtBOeEAFTm7rweuA7P93kzNmC63YLxC25x9JXSijIvkevXjZqd0vuRYJKBS41X2QKq6uRa1qGzx9ucvddTW59j2X3rqT/2obyymueP/w55/kXcjbWlYXOdnALFQF1ODUxrMq7vr36pG3MHY2rK4WJJpsGr8ZZhBhgc6B0nLC4YLh2l8ECa+vKlSuRUAjzbaFpeRtwQWIsus2FzOfrT8lS7+Kil/Zpl829L15diRJVK9D0S5XKUwVoGDFGRWL1xwQ0rdCyggMlajTMlt2pYBSZa8+bYrRx3sDHBGDxGytLDWn9SIrwKUtLJgiEFKgKIsUGNnqcmLKWYFUwqjhxNLO5MbirZ16ajzBQK/Z5ZOO+J57ac0HoqaEvEeCmr49uR/2tMhy66n+QAI2xcSxW/aOZbd4gfqRORCyCjaqZa4qE4n/OyMM22LHLK5INIDOZN0b+/YMnmy8B9Hpq0gvb6xmOH1dElHe4Pvql5bOZax+i2IxOjEmZaWxmXaN+8LdfP73wYd7xUun1jku/34/Jxv1+RETpqeEXaj9y74vZTlstoqmukydbebjsmECvp+7IEbW9nhoQ7ff7sfaVn2QHorfds/zphmkfwg9w2C0PaDjWMI1F8blaEUl1Vs2kIYTijaaxJwzgMJgYaboWEvOXn3i6+1wVe+Icqd8cOaL22Wcl3Hb00oON1rUnbAylkbacTL6GiZ6xCmydbJk4Wo1u7ahNzxoG8s2Nh0/+rPtYhTGTQHXdfvSt8851bjT5wFuwlZFKQGupMp981QyqViW4ydLEpmtb9aPX52/u3tjvS6wrYSYLpYb0vv6naTvWijonUjbjLOJ2Ak8EjTjE2XK9E3EWbNtm1iHn+3208sD48z7LA5lpfE2Lzb9n0hCLqq0ZbhrcTp3tdVMaVc0kk+iLc5nosVmC/x9hJjtRaQq8IgAAAABJRU5ErkJggg==",
+    "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAALNUlEQVR42q2YbYwlVZnHf885p+7tl+npnpmehmEEZlhkV0GEGI0v+L5gNJEskR4/6GZFTcxmWZL9sFHU2E7iWzRRomhUxBf8tNMkYoSgDioqRhPXyBroGBRFRlYQeqanp7vvS9U5jx9O1a2q23W7e4iVnNx7z6166v//Py/nOUcAULWI+Iv/X/e3p7lRM66TPs8lY0w8SADxQCi/S/4dX59j6P+m59jGRm0ujq6B34nyLT3Frd/9gDw9f0zt4hHxMq9qF0X8xc/o1ckYXzKOw7oBdHODfw8ATeTPxm4AK2ANhD5/9F3e8/33yfH5Y2oF4JJT+jqT8H08Vs/gJWBEkZ0aH77H5PP6bLwzym6G4gkuwUrAa8Y1994sP5R/Oq37sh7/ZxMO6hqZKG6nClXvMQFsDjrL4hgjzrMT7+xQHAlkicOp54mW8EKXdrnJTnDQn8QbcJobLB7Q/HthtPp/MWcVeil0+tBS2N+Cg1Pw6AqE3COa3z/SbvX//PvwPQQQxWU9/Ng4B32Xm5ymHAnrKAHREcapAK8atwEyD6s9ODwO15wHV83C86fh80vw8FPQljKUhsWhAnwU6Box4mVAtI8SOOI04yLtI3hklHHCEAAPTiPwvQ5uugSOnA+7k/iCWx6C25dgNsmfGaH8JrtbCCgaCeTDhABGucjhaekW4dHkeqdwsgsv3wMfvwwOTUbgCnzvBHzuNxF8yMo41rMQZ5TywiYiLafpaLc2KeQCLHfh2nPhlisgMZAqOGDDw6cfhHEgpCOU3UL5TSE1pHz1klwxhx8Rew0vdwqnu/DaWfjslbE2BwUDiMA9j8HvlmG2BT7bgbKjvD6kfJP6xZzTbLRCVWImQCeFAy349BUV8AKq0eA9f4geqqp/VhWnWrrroVKSGCIzINBUcaoARGGjB++/HGbb4DWSUI3qL3fgt0/H2u+zEsx2lWwr5YcBD4eQAI6szr5JNauw1oMXz8CbD0blrZSJK8CJM7CyEQnoTirOCG9sB7hQvricZqOVL5JKAnT78NYLo9o+j/uCAMBKB9IejLu4eI0sCpuU1/ydCip11ZEaYGnwittJne57mHXwmnMHC8mmS4gCqMCwV0vltUJM83t0EDaC5gYKm1oSqaqFDIXQFuXMKHR6cOleOG8i2jAyVM6AvWOQaEzgQtmShOZx3zAXFKkprwPly0sHJKLyOnhzGUKj6jTQ75eLVTX+qwQumIa9ibKyDgmatw+a29VayAwrP8gkHSJRy4ehufy30QyKUXhj8NvHOZ/G2h73PkOhk5fT6TF4wZzS6QbEBzTLhw+Qafk7C5CFnIAigxGisqp5qIXyP9X8v5D/Vz5jKAj4ZhJxTrEoo66C1HWXgu9HAlQAF6C1QoyQd486RGJLwIponajTyq6rrNMV12sksNaVQfIMX9ZEe1f/o+HK8zIeOhGYcrEXqiZrc2OmtUZBtDlUqJTWaogZzZRisMn1gZAFTAicWAmDkBnlhcTCh97k0Czg0zCwV/UGIapOrrKE+qBQvsEzxTNU5swm19Zcr4Qs0FLlkb8GOmneOjQQMAZ8gBcfMnz42oTl0x58fInmMb8J0ABUGORA9R4qoSJDOVEQNZppHXSedAWxkAbaBP607HnwLyHaC81esDmJd7wy4SPXt1k94+mse6wqRsvYjkDrgJwQhfRVz4RNgIc9ZmqVoSnxspiUvW7gzt+kI0NomMS7X9/iG/85wQWzwvKKp9PxEAKWWBCcxGFQfKqcOu1JjDLZVkI2gmiohFdBcu62jhaLilSWdsmTTvKk1gwS4P7/mOD8GbNpQRu+fIhkNnrK4k963P3zPr//s2djI9o3CFZgzAnnzBiuuiLh5Zc7PvXVDt2Okti4mBnAAkYFk3cBccTfsv+L6ypeK7v+ctUsTwYUB6ysBa6/POG2t02SeXB2a2+EEHOjuP74F8+jT3ieXglkGcxMCs+Zsxw+zzIzJXz0y+t854d99k4J6kuQxbDFby3nXKwMEWTZQpQk4pySeZhpwZ2/7PHqf3C8/aVtUh8rz6jLmHJdsgYOH7AcPtD8wF0/6HHXfT32TQk+06jutu20YOLpm5bnMYXyvuwSi7OZkCm7W8J7/2ed4w+lJDaeSujoNQ7JT9SKNsTH6krmoZ/G+Qd+nfKZb2wwMyl5eFXUHiguFU9UQqkMmTJ8BiFVO1jSfG+gWIV3fWmVO3/Rw9m8xd6GCHnOGMn3shZaCXz3gT4fvGUNJ+AkKjsKvK2BF4wST+GawWvltEzLRszHZA4KN952hl8+kvLf/zLB7G4zWNCCjiYgAtbCydXAV+7s8K3jPXa1BWcisa2UN0PgDSDnfHJ1WTB7Jc1UQjwbGgVeKr28CWBUWVlVDu0zvP2141z7sjaHztk6s0886Tn+8z7f/lGPJ58KzEzKIMZ3FjaCUVUrTkTDSTnnE6v3WDfxRu2cCRLEVsGX8V8HX51zebvd7Sqzu4XLDyW88CLHoXMte6cMAqysKiee8iw9mvHIYxmnV5WptmEsiUXDbBM2m5VX33a7jM8698qBj61dY2zyPe12MgnqtlO+XmrzUibgTGzeev34aYBE4kuLxGw7mGgJLSuDpm7nCSuV8ilZy407zbI3CMCBD5/8WjK55x1+5VTfBBJRZDvw4ouEq9dpa6JXjOZlrrhHiDuvCvCzBq+qRkinxqdbnY3TX//iN2dusMwfs/v2v+jekK5d4camn0c/FXzw4jUQCBII4jVIIBA0iI9zRgmGclgRMYhIiMkomm/IqyNIDkrVKN4g8dnCjkrNppF8TglWUGcSMzk2Zfv9zt1zsuvf5i65VCXuokVZUHN+un6zqLnRkpwragdVqVad/OZabBE0PYP4NLYITZVDI3hBcSahlUyVNrShvg9aiLzaBNDQf9Lgb529YPzjR49KAC1as5wE8Jz/WtnrWmOvlH72fPXppPXo4DAqP6GrARPEKOpC+FdrkgvxPbViZBh8/FR1ti0Ssj8ZkW8aMWIUrd7rqs/FcJPEJOsWu9S26z/9zO0zJ6uY6+3YMbUcEc+zuF7yzpXjzo3/s6ZnvEXsJvBRfT+WTNuQbtz3na/vvvrZvGd+Xu3iYolRGrZWwiLm1Q8jOzH4NJj9EHqPr/zAJROvqhHY1EHi28mUDenGT1Yu3P36OTB/jQ1L7XpNw3uWltDFxaJ2VU7mGpoXBfyPh1jHb4vAfO32tT3o3Cn0iV0xZkOD8kWeCLFJQ2FuCd2zB+XU5g3eUv5ZVXrU5baVWFUWZUtD/lfAVe88mZm8R2wCX3SXJkZtloPbBmCZmyObxS2fX1DDUQmX3fDMdSYZe4v4dMoCEoLEimKwAjERwyuscfvEZ2oQaa7zqlYSEfXLTszPjCIFMatgRNSg4mRsTUJ21xfumDi2sLBgjh49Gs6awPz8Mbu4eMRf+q5nPpC0933EhBSDDsphdVdkANINJGRDC1HTIqU4cbSSyVqoWa1VNloGOt3VT3z+jumbFxbUxLK5UwK58i+4YeUijP+9UVFR722+wWrqEK2KsYgI2/c2gmpcvKS2uzLljkutGElMy4bQv+yWO6YeHkXCNKq/FImJZFc6N4mQqUUSg1iLsRapDzXW7AB8xTNiMNaoWEMxjDWFPREnGrRlWsFhXwTA/c1YG5N4kcXIzrrHLSoa3ay2Ettmi2pzdo1ZvsGv2YxLlBGMFf84wNJc89lmIysWj/iFBTUPfnn6f+mvf7s9Pms3byqo5YM9y53UVuAN6NT4lEv768fHHtv1wMKCmlElVbYuYfCSty1PmbH2rRa5TkJ/wqDm76l87f/4nDqTdCx6d9v1/v3o7TMnVVVEmsvp3wB4vKz46BkHQgAAAABJRU5ErkJggg==",
+    "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAPMElEQVR42s2be4wk1XXGf+dW9WMeOzvLwobFgGADNmDADnEsSKzsOIogliVDHoOUWBaCIAhxYiRHji2wPVmbkBDysBxC4mBbsEiJw1jRykokEzlmx0qUFZGVxSZgRBTAODzW+5hHz0w/6t6TP25VdVV1VU/37EZxSaWqrr597/3O/c7jnlMtJIeqIKIAl7f1UrHcQsQN0uNtROwQBzgQja/xicbXIc+Sz2V9pL8rPqvoY+RxFERZM8oLIjxplMf+8S55sYhVsg/2q4ZvtlgQ4bdMwCwd0A5IVAF+OxMfEfxQoEPGyfULGAFjQHssY3lo4xQHlg5IlGCW5GbfSd1ZDzgUzDBnjwM9rCgiiuEMrfa4YM6Q0BwWNULQmIBei8M9x03f+ISsoCqCanAFBNEy/xTsYL89Rk8gFEW2u9pj0b9i4sMEMrZKKYhFsUSNKWrRJkvTba7nOaxBxPZO8kkzy/7oGF2UGhZRC8SnWt+ZFj6n95lr7lmmjVo/GeMgcIO/L/ZV1kdZn6VzcCXfOQSl1m3RbUywf73OJxcXxcqly7pPu3xXlCY9RHzDM0ZBcRCon3g38mcUwbSBulT3sV37MLQ9YBQ1ASqONiFXhbbN7cEEk7qCFcVo/CONf6SZQdJnmU5L28fPjEIvgtUe1IG3NOGSXXD1LDx7Av7lDWhKnx06xjhUjV3Shzjv6MSfohGu3mDS9bg9xPI+baPqYp0vDIJmBisMiiufuAFsBCtdOK8Bv3QB/MJeuHwGZmrwrTfg8e9BqDGVh0y8ahxKwA/MK2FA4u7696IRqo73ycWvaMvAFNH4FCwzhCGw2oGdAXzoQvi1C2FPM402+Mb/wG/+K0wazwq11e51LENYYRxj2vtrfCbuUZT1EMtUGZVGoXoyaLryCic6sH83fPoKuGTag+45P+D3W3DP0zApUFdwBeozIsOGtcn2gSaBTv+aZYPAVMg2KZgFb+IBlztw1z74+GV+EKseeCAgAvd9G5Y3YTYEWwV+DKqnvytpXwZeCvcohAkFy3RnVENIDP7ey+DOH49Nh3rgNr4++Soc/gGcVfNeYFR7MsDCIYxJ5lIFPmVAxi54Bmwl8QLVs4MGCqfa8LG3efCR9lecWOcUePR5b/Rcxp9vKeQtBFQ6V6rBS4lgwpzFL6HUMPChwqkOfGAv3P3W/monnbtYBb57Ao6+6XXfRdVC3tLtFedVeGaqwGu1YPo2YEwKGgdtC+c34L6r/CpLgWox03jqVdjswGRjUPdHovUIamkYPHIusIIVYRqEjElBUdjowMeugrMa/dWnZLCjb3pVcVFM/4pxtmMIyYCXAvBKG5BhRcqAkSK8DPj1LvzELNx0gad6EbzGvrZr4QcrUNNM/F4xzjC3NyzCK4IqtfjJM61iwBhuTxTaPfjgRX1LX3WsdmFl08cI6SZqGK1HifBUc+Gtl7hUr3YF+DwDtjI4me87FvbW4YbzYksvJchjo9CNoNvb2qVVs1Az89LS8LZyteNPw1QiFwdUgc9S0Ci0ujD3Ftjd7Fv6qqMWeG/RiWK5bGFwxWnGFmjGOOpoEV6OFdoXQq6dZBjgxqMgQK8HP7U7dnWUW+BkxJkG7AhhJYJQ+tSnsLrqNGMItSAg3SLCE7+Hz7EiganldkFLvMCovrimcPns4AoU8SvQCGDvFLx0DJo1zWx9NTOOZoSs5fQfJbzN6bhm1rpoK/rCMlRkVqqeWev38OdODhcAgIsZc/Uepdtznt7Woc55y2kdav29xp/Te+fiZ+r1zCmi6mmduyZCyz8TJd8uFmyxD6MVaa+ydBTO7/MbwHRtawEkX753H9RRXJQBZfv3XiD+s1qXA598LgUfAx/8LqZqtp3GFCv0Ue0FKmwBFsQowXDogHeRClxzvnDFOcr3XlcmQ3BWB1xaavRSg6vVEV5Gz8nqfnr1NM+rhMTqkm9vKumfSyx6KSbU7EVK1+XD3WFqEBr40LuEzbZDXJ/mRfon4yT3WTonKyapOmSeFRkQt9mSFU5jG5CjegZsTkf9vXHKZsdxclMZ5TDGz+WX3xnwrgtgdd1hNNZ3Nwhec+D7Ex8E1VeLop4PCiapFGUF6IVr+rqmGT0s01H/XJyj3VFeXdHE1TKCGaAWwGc/UCNEsbFB9MIt6LstgiJn4IazIr/qOWFVsMJQnIhz6SpQQlOsYiPH0dfdSCqQRIrWwTsuMHz2F+ucWosNW5YBrg8+Wc1qUFWsyFv54azQJCPk8kaoJPjQjG92QAPlyCsWJSQwI2kCgfFC+NVrQ1ZbdQ480WZnU6gZsFYrwlspCWSS8FYRycb4MmDghkeMvr3J0d8VqOgGGeAix4RRvvOa5fljLk18jCOEO3++zuduaaLWsbJmCVAMeZdV5vb89173A6M4q7go+c5VuMcSVqQht2Iq9bDMSseUNaqsbTr+7mjk12hEAWSFcPPP1Pnq705z7aUBp9Ys6xseWGi8+/QpbI1XyZ+B+N+7SDm17GjWYNc02EjjNHpebSgRpBeOS4Uhe764qUlcns/3aybnrpm8vGLUB0TTNVj68BR7piXd/496WEeqPl870uUrT3V45r8iNttKKFALvHoYkTQusdbHH+fMCnPX1Ln+uhr3P7LBqRWlEQcdad4fMLHCmFhN+nUBSdvJOV/Y0Dx4LRQqMhsR1xdKTZQTa8pv/HSdB26cIIr9/ThHcSf5/CuWI8/1+M+XIl477lhrKc7BRF3YvUO4eG/AO98acs1lIXvOMjz0t5s8dqjN2TsNzo4HPhXA2Q+3VDKrK5lILCeEXGVG09rfRlv5+zumec8lYW5Vxzms8/FCkUDdHlin1Gsy0O+/P9vj7j9oMd0cXPmkGpQTQqVgXCYOSNxKYROiuWeZAMYpgSq//Tctjq25VL/HPYIYvEvio7iPeg0mGh68xoVWVTi+7Lj/r9epmXLX1k9/FzdHeXfoS2RVOu/yrEh9aSah4SJlIoRXjztufWSNVlu3LYQkXgiMZ0MSYyQG1inUQthsK/d8rsWbP3RM1CV1dcnqmgILBmqCA6pQZfB0OPgkxLQRzDbhyIsRH/yLNU61PBMiO1qQtGUUKX4LHhhYaSm/82CL7zwfsXNK0kLIALVTFegLpQy8KJjtrHzyObEPtge7J4R/e6HLjQ+ucPSliDCI64NuPDeZyWZhY4BBAM/9d8Rdn1nl6HM9du0QX1gdAl4K1t5kkicmIyD5sT9ZcTiRMmu/Ffi8x1BCYH1TaQbwkfdPcscNE56m9NUijd5kEHA2qEqMXrujfOXrbR471CbqKtMTo4E3JeDT9qnRVJU9D6790CBnE0UqKrJd8Em7AMVZWF1Trrow5LbrJ3j/uxvMTkupG6zKKq+0lG8+3WHxyQ4vvmyZmfRxwVa0Hw28aiChoPa4nPvAyj9LOPle2uuKeqM4Lvj+yxT+3igEeIPV7cHFewLmrq7xnivrXHFRyLlnGRq1POpOTzl20vHCy5ann+1x5Jkurx1zNGvCVF1yhc/TXnlVV69NiYs2npK9D6zfIWHzC7qx4kSNOV3wkilXBfG7Ad2ep3IoMDtl2DNr2D1t2DHhQaxvKitrysllR2vdG+GphtCsSfqajjlD4I3Pzbtmfadx0eadsvsB3VHvrT5jgsZF2tlUUTE5Y7hN8LkJCITiJ+2sj901rhEahFAgDIR64PMGBsBJ/xWXMwpeXT2cEGc7L/fCzjvMiY/LGi78qAkaImqsWKdnErzfrnoKq/OMmKgJ0xPCzknDzKS/n6jF9UUH+n8FHtVQAlsP62Ik+OiXv3zOmuEJDV7/9NQh11q+L2jO1HCi4pzNGcPTAG/SZGQ8YU3KbJIWSNJEaOK6zjD4OBlqDUYnm9O1brt1318+NnVofl7jmu68BiyKveBTq/eI1H9f1KDtNcVhY5AyCFgHX0KkLPISYxDJg5JKYeXbqYpXhn57zbcPSsBnhKjxNWjWZ0Q0wrnuvQ8/On3//LwGi4ti+6Y4FsL5967+bKDhAtb+XBBMpQG6VG6UqsLNOHcTbSC2lwlKRgZPaOqE4WRpdFc5Zobyif2xvTaBCb6pUXTg4YOT30rAD9Y1YiEAXPiJ9Z8MIrdfI71SNJrF+rdC0hKV7dM+CySzImIUJ8q1xpjzxPVUMDLqygemLjj7mhE5YsAYRfvtTc4lJuMOMoTlMKg9WzNm6fNfrH8bIAu+vLCzoIbfQ5M/FJzu8e5bTz4R1HfMu+6yNZhga/BeXxv1XYHtri3+w6M7b+aMHCoLC8iBA+LKstaUCWI/mCUOw3NzYwljPo5mAfv96VNfDes7bnLdFWuQYCvw8dU26jsD220daqzP/ErS17iQjx07LHNzcwCuCDw5wspfHxC3lBbExzsWPdVYXBR73W3LKoWNyDDwJpMJNqCLi2KTvrYzl6Wl4d+Hp0Op4dJHQEVYSet7o4DPusxknKSvLTbP21LZsRNY8/MasKCmn2MpP5eWxIKooW+8RgGfy+H5fy6kfQ07VVXm5zUYF894DFhQs3jAU3H/gjY7q9U2pNEhYJ3I6UroU9sjgs+easJbbtHmxhTh+Y1qGzAzg4pIO65wyjhskHHAc0Dclbcv3ywS3iku2mdwQVKZCQqRn/GFGzW4s42YCV+JHT3CC8QgqpsGOS4gBtEsQ4LcXsO40ISviHVfeujg5MGFBTVVRm97AojBv/22E5+pNXd9CtvxwY3EwYkWwCcTFRAXMS74NLcnhkDCfACl5emt0NSoh4bO5trn//zxmbtHFYKMovOLi2Lf/uun5sLa1FPaXY0EFYNIkhovxv2FYMe33V5sr6KqJn7lKQ9eY/BxP6JqVNxUc0et19m48U8PTn3tiXkNbt7Ce5hRfKm3se5Wg6ioYpDAKMaAMYIREWNEjBHSUwT/bPvgERCT9A25/o2Y/JhIIKioxYHelrjj0/YCS3NzzlNFLxS1YoRtbmzOzK6utI90n2BE1Rmjej7A4uLWccyWAth/+LDxDc1rRkIniv4ogo/fFdRQjAPe8Oq7Nb4tG+zZ48NgI+bxQIzx4NT9yIFX1UBF6wHGSHAwE5KfngAWF8UuLKj5jy/Nft1unvizemNXGAR1U1ZtGQd8VdHCJIatuK0tGNgseAOEQU0mm9O19mbrkT86OPnEwoKam0cIn8eOA667fe3DIuYjYnv7RG1g4hT//9fK++Sr2NDUXwb3V3/4aPOPFRUZMTz+X0lUSj1d1dgFAAAAAElFTkSuQmCC",
+]
+OPENED_PATH = os.environ.get("MOONVIEW_OPENED") or os.path.join(HERE, "moonview_opened.json")   # 바둑판이 띄워둔 Moonlight 들 (다시 켜도 이어 쓰기)
+DEFAULT = {
+    "hub": "127.0.0.1",     # 중계 주소 (수신·보는 쪽이 접속할 곳)
+    "port": 47800,
+    "bind": "0.0.0.0",      # 중계가 귀 기울일 주소
+    "token": "",            # 암호 — 셋이 같아야 한다
+    "id": "",               # 수신 PC 고유 이름 (비우면 컴퓨터 이름)
+    "name": "",             # 상황판에 보일 이름표
+    "no": 0,                # 상황판 순서
+    "thumb_w": 480, "thumb_q": 55, "thumb_sec": 1.5,
+    "cols": 6,
+    "ratio": [16, 9],       # 바둑판 칸 비율 가로:세로 — [PC 배치 설정] 에서 정한다 (리모트티처럼)
+    "hotkeys": None,        # 단축키 — [환경 설정] 단축키 표에서 정한다 (None = 리모트티와 같은 기본값)
+    "hotkeys_off": False,   # 단축키 사용 안 함
+    "mon_ms": 0, "mon_q": 0,   # 중계만 씀: [모니터링 화면 설정] 새로고침 주기(ms)·화질(%) — 0 이면 수신 PC 기본값
+    "moon_addr": "",        # 이 PC 로 Moonlight 가 붙을 주소 (비우면 Tailscale 주소를 스스로 찾음)
+    "moonlight": r"C:\Program Files\Moonlight Game Streaming\Moonlight.exe",
+    "moon_app": "Desktop",  # Sunshine 쪽 앱 이름
+    # 창으로 열고, 원격 데스크톱처럼 마우스가 창 안팎을 자유롭게 (갇히지 않음)
+    "moon_args": "--display-mode windowed --absolute-mouse",
+    # 창 크기 — "auto" 면 보는 PC 화면의 80% (창이 화면보다 크면 마우스가 창 밖으로 못 나간다)
+    "moon_size": "auto",
+    "keys": {},             # Moonlight 단축키 대신 누를 키 — 바둑판의 [키 설정] 에서 정한다
+    # 미리 연결: 바둑판을 켜면 모든 PC 에 Moonlight 를 미리 붙여 숨겨둔다 → 두 번 누르면 기다림 없이 바로
+    "warm": False,          # 꺼둠 (12-10 사용자: 소리·고화질 필요 없음, 큰 창으로 바로 조작이면 됨 — 부하도 적게)
+    "moon_fps": 30,         # 미리 연결해 둔 화면 초당 장수 (20대 동시라 회선·회사 PC 부담 줄이려고)
+    "moon_kbps": 6000,      # 한 대당 화질(전송량) — 회사 인터넷이 버거우면 낮춘다
+    # 부드럽게 (12-10 사용자 선택): 두 번 누르면 큰 창이 바로 뜨고, 뒤에서 Moonlight 가 붙으면(약 5초) 60장 화면으로 넘어간다.
+    # 한 번 연 PC 는 숨겨 두었다가 다시 열 때 바로 — 부하가 쌓이지 않게 최근 smooth_keep 대만 남긴다
+    "smooth": True, "smooth_fps": 60, "smooth_kbps": 8000, "smooth_w": None, "smooth_keep": 2,
+    # TCP 화면 (12-12, 리모트티 방식): 게임 PC 가 화면을 그래픽카드로 동영상 압축해 TCP 로 보낸다 — 조각이 빠지지 않아 멈춤·흐림이 없다.
+    # 켜져 있으면 Moonlight 대신 이걸 쓴다 (수신 PC 가 옛 버전이면 예전 방식). 화질은 [환경 설정 → PC 배치]
+    "vid": True, "vid_kbps": 15000, "vid_fps": 60,
+    # 사이트 자동 업데이트 (12-13 사용자: "내가 수정하면 사용자들이 전부 수정이 가능해야") — 메인 PC(중계)가 30분마다
+    # 사이트의 latest.json 을 보고, 개발자 서명이 맞는 새 moonview.py 면 받아서 자기 PC 들에 나눠 준다.
+    # 개발자 집 메인 PC 는 직접 배포하므로 moonview.json 에서 false.
+    "site_update": True, "site_url": "",
+}
+T_HELLO, T_THUMB, T_LIST, T_PING = 1, 2, 3, 4
+T_FOCUS, T_BIG = 5, 6       # 크게 보기: 보는 쪽 → 중계 → 수신 "이 PC 크게 보내줘" / 수신 → 중계 → 보는 쪽 큰 화면
+T_INPUT = 7                 # 큰 창에서 누른 마우스·키 — 보는 쪽 → 중계 → 수신 PC 가 그대로 누른다
+T_UPDATE = 8                # [모두 업데이트]: 보는 쪽 → 중계 (요청) / 중계 → 수신 (새 moonview.py) / 중계 → 보는 쪽 (결과)
+T_STAT = 10                 # 수신 → 중계 → 보는 쪽: CPU·램·남은 용량·해상도·켜진 시간 ([메인 리스트])
+T_MON = 11                  # 보는 쪽 → 중계 → 수신: 바둑판 새로고침 주기·화질 ([모니터링 화면 설정])
+T_CUR = 12                  # 수신 → 중계 → 크게 보는 바둑판: 그 PC 의 지금 마우스 모양 (.cur 내용, 숨김이면 빈 것)
+T_DIAG = 14                 # 바둑판 → 중계 기록: 고화질(Moonlight) 끊김 상태 (회사 바둑판 상태를 집에서 보려고)
+T_MOONV = 15                # 바둑판 → 중계 → 수신: "이 PC 를 고화질로 보는 중" — 그동안 작은 그림 찍기를 쉰다 (온 화면 찍기가 게임 PC 화면을 잠깐 멈춰 고화질이 툭툭 끊겨서)
+T_FILE = 13                 # 파일 주고받기 (⇆): 바둑판 ↔ 중계 ↔ 수신 — 머리(JSON) + 내용, 한 번에 FILE_CHUNK 씩 주고받기
+FILE_CHUNK = 512 * 1024
+T_VID = 16                  # TCP 화면 (리모트티 방식): 중계 → 수신 "보내기 시작"(JSON) / 수신 → 중계 → 바둑판 H.264 한 장씩
+T_VINFO = 17                # 수신 → 바둑판: TCP 화면 압축기 이름·크기 (JSON)
+VID_MIN = "20261210.59"     # 이 버전부터 수신 PC 가 TCP 화면을 보낼 수 있다
+FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받을 수 있다
+T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
+BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
+MAX_MSG = 8 * 1024 * 1024
+VERSION = "20261210.117"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
+UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
+VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
+
+
+def ver_tuple(v):
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except Exception:
+        return (0,)
+
+
+SITE_URL = "https://moonviewer-kr.github.io/download/"
+SIGN_N = int("ddf3d218de9c6266c8f36f941622699233918a6729cfd5ea8d7bd14ba32e2f1a6fe67919c2d34754ae2f64214a10b853b4b4cb6d9a127cb8c7339efbb62981ecf8292c811df9d7dcf533211673df1928ff65ccb277ee028d8aca2299d837bbf961be9fde133178608bf096f884622e65bf7ddec6653c722f9d8aa248f13511443058cd84745d5433ce4174fefceecdbb6bff072bd36c3259f3ce3cbf9622e2eb900751c96e7246ff5ce07b1d7dbbb2a10c8d528656e24bc2fd64b5b4931597420cbe5c4ffd522b51ed8e4fa83a9f5a7fc3d76c86cecfff1b9389f4b9a6715ff7955dcbc7cd34997a8c235c5590bf6b2bf64e3d84c7fc6fca78b90d18f52590e70731efc88b9202ccb267bb60cc3a4092528e4d8a26d72d8b711823e1604df76bbf49dca946466ebb2da7d333f5523e72c46421e5818fb900c5366aa09a19007cb60d3d2a6f72bac6f3790d3d477cb1e81a09d58a609517c93e67095d0cd0fc1a41763ec3125f34cf317c00820404e4c5d2c873fd23986febcefdad407a7af9d9", 16)   # 업데이트 서명 확인용 공개 열쇠 (서명 열쇠는 개발자 PC 에만)
+
+
+def sig_ok(msg, sig_hex):
+    """개발자 열쇠로 서명한 것인지 (RSA-3072 · PKCS#1 v1.5 · SHA-256). 사이트가 털려도 가짜 코드는 안 퍼진다."""
+    import hashlib
+    try:
+        k = (SIGN_N.bit_length() + 7) // 8
+        di = bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(msg).digest()
+        em = b"\x00\x01" + b"\xff" * (k - 3 - len(di)) + b"\x00" + di
+        s = int(sig_hex, 16)
+        return 0 < s < SIGN_N and pow(s, 65537, SIGN_N).to_bytes(k, "big") == em
+    except Exception:
+        return False
+
+
+def file_version(code):
+    """moonview.py 내용에서 VERSION 값을 꺼낸다 (없으면 None)."""
+    import re
+    m = re.search(rb'^VERSION = "([0-9.]+)"', code, re.M)
+    return m.group(1).decode("ascii") if m else None
+ROLE = "?"
+
+
+def log(*a):
+    line = time.strftime("%m-%d %H:%M:%S ") + " ".join(str(x) for x in a)
+    try:
+        with open(os.path.join(HERE, "moonview_%s.log" % ROLE), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+    try:
+        if sys.stdout:
+            print(line, flush=True)
+    except Exception:
+        pass
+
+
+def load_cfg(make_token=False):
+    cfg = dict(DEFAULT)
+    try:
+        with open(CFG_PATH, encoding="utf-8") as f:
+            cfg.update(json.load(f))
+    except FileNotFoundError:
+        pass
+    if not cfg["token"] and make_token:
+        cfg["token"] = secrets.token_urlsafe(24)
+        with open(CFG_PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+    return cfg
+
+
+def send_msg(sock, typ, payload=b""):
+    sock.sendall(struct.pack(">IB", len(payload) + 1, typ) + payload)
+
+
+def recv_exact(sock, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("끊김")
+        buf += chunk
+    return bytes(buf)
+
+
+def recv_msg(sock):
+    (n,) = struct.unpack(">I", recv_exact(sock, 4))
+    if n < 1 or n > MAX_MSG:
+        raise ConnectionError("이상한 길이 %d" % n)
+    body = recv_exact(sock, n)
+    return body[0], body[1:]
+
+
+def tailscale_ip():
+    """이 PC 의 Tailscale 주소 (100.64.0.0/10) — 없으면 빈 문자열."""
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            a, b = (int(x) for x in ip.split(".")[:2])
+            if a == 100 and 64 <= b <= 127:
+                return ip
+    except Exception:
+        pass
+    return ""
+
+
+def hello(cfg, role):
+    return json.dumps({"role": role, "token": cfg["token"],
+                       "id": cfg["id"] or socket.gethostname(),
+                       "name": cfg["name"], "no": cfg["no"], "ver": VERSION, "sq": SUN_QUIET[0],
+                       "addr": cfg["moon_addr"] or tailscale_ip()}).encode("utf-8")
+
+
+# ───────────────────────── 중계 ─────────────────────────
+class VConn:
+    """보는 쪽 하나. 느린 회선이면 **밀린 화면은 버리고 최신만** 보낸다."""
+
+    def __init__(self, sock):
+        self.sock, self.cv, self.pending, self.dead = sock, threading.Condition(), {}, False
+        self.focus, self.focus_w = None, 0                 # 지금 크게 보고 있는 PC, 원하는 폭
+        self.focus_crop, self.ver = False, ""              # 클라 하나만 보기 / 바둑판 버전
+        self.moonv = None                                  # 이 바둑판이 지금 고화질로 보는 PC
+
+    def offer(self, key, typ, payload):
+        with self.cv:
+            self.pending[key] = (typ, payload)
+            self.cv.notify()
+
+    def pump(self):
+        try:
+            while not self.dead:
+                with self.cv:
+                    if not self.pending:
+                        self.cv.wait(15)
+                    if self.dead:
+                        break
+                    if self.pending:
+                        key = next(iter(self.pending))
+                        typ, payload = self.pending.pop(key)
+                    else:
+                        typ, payload = T_PING, b""
+                send_msg(self.sock, typ, payload)
+        except Exception:
+            pass
+        self.dead = True
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+class Hub:
+    def __init__(self, cfg):
+        self.cfg, self.lock, self.agents, self.viewers = cfg, threading.Lock(), {}, []
+        self.stats = {}                                    # 수신 PC 별 CPU·램 등 ([메인 리스트])
+        self.mon = {"ms": int(cfg.get("mon_ms") or 0), "q": int(cfg.get("mon_q") or 0)}
+        self.vpend, self.vids = {}, {}
+        self.fflock, self.ffsem = threading.Lock(), threading.Semaphore(3)   # ffmpeg 나눠 주기 — 한 번에 3대까지                     # TCP 화면: 수신 PC 가 붙기를 기다리는 바둑판 / PC 별 보는 수
+
+    def mon_payload(self):
+        return json.dumps(self.mon).encode("utf-8")
+
+    def stat_payload(self):
+        with self.lock:
+            return json.dumps(self.stats, ensure_ascii=False).encode("utf-8")
+
+    def serve(self):
+        s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((self.cfg["bind"], self.cfg["port"]))
+        s.listen(64)
+        log("중계 시작", self.cfg["bind"], self.cfg["port"], VERSION)
+        threading.Thread(target=self.site_loop, daemon=True).start()
+        while True:
+            c, addr = s.accept()
+            threading.Thread(target=self.handle, args=(c, addr), daemon=True).start()
+
+    def handle(self, c, addr):
+        try:
+            c.settimeout(8)
+            c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)   # 마우스·키 같은 작은 신호를 모아 두지 않고 바로 (Nagle 끔 — 최대 0.2초 늦던 것)
+            typ, body = recv_msg(c)
+            h = json.loads(body.decode("utf-8"))
+            ok = typ == T_HELLO and hmac.compare_digest(
+                str(h.get("token", "")).encode("utf-8"), self.cfg["token"].encode("utf-8"))
+            if not ok:
+                log("거절 — 암호가 다르다", addr[0])
+                return
+            if h.get("role") == "agent":
+                self.run_agent(c, h, addr)
+            elif h.get("role") == "viewer":
+                self.run_viewer(c, addr, str(h.get("ver") or "옛")[:20])
+            elif h.get("role") == "vview":
+                self.run_vview(c, h)
+            elif h.get("role") == "vsrc":
+                self.run_vsrc(c, h)
+            elif h.get("role") == "ffget":
+                self.run_ffget(c)
+        except Exception as e:
+            log("연결 끝", addr[0], repr(e))
+        finally:
+            try:
+                c.close()
+            except Exception:
+                pass
+
+    def list_payload(self):
+        with self.lock:
+            lst = [{"id": k, "name": a["name"], "no": a["no"], "online": a["online"],
+                    "addr": a["addr"], "ver": a.get("ver", "")} for k, a in self.agents.items()]
+        return json.dumps(lst, ensure_ascii=False).encode("utf-8")
+
+    def push_list(self):
+        p = self.list_payload()
+        with self.lock:
+            vs = list(self.viewers)
+        for v in vs:
+            v.offer("_list", T_LIST, p)
+
+    @staticmethod
+    def thumb_payload(aid, jpg):
+        b = aid.encode("utf-8")
+        return struct.pack(">H", len(b)) + b + jpg
+
+    def tell_focus(self, aid):
+        """그 PC 를 크게 보는 사람이 있으면 큰 화면을 보내라고, 없으면 그만 보내라고 알린다."""
+        with self.lock:
+            a = self.agents.get(aid)
+            if not a or not a.get("sock"):
+                return
+            w = max([v.focus_w for v in self.viewers if v.focus == aid] or [0])
+            crop = any(v.focus_crop for v in self.viewers if v.focus == aid)
+            moonv = any(v.moonv == aid for v in self.viewers) or self.vids.get(aid, 0) > 0   # TCP 화면도 — 그동안 온 화면 찍기 쉼
+            sock, wl = a["sock"], a["wlock"]
+        try:
+            with wl:
+                send_msg(sock, T_FOCUS, json.dumps({"w": w, "crop": crop, "moon": moonv}).encode("utf-8"))
+        except Exception:
+            pass
+
+    def run_agent(self, c, h, addr):
+        aid = str(h.get("id") or addr[0])[:64]
+        with self.lock:
+            a = self.agents.setdefault(aid, {"thumb": None, "wlock": threading.Lock()})
+            a.update(name=str(h.get("name") or aid)[:80], no=int(h.get("no") or 0),
+                     online=True, sock=c, addr=str(h.get("addr") or "")[:64], ver=str(h.get("ver") or "")[:20])
+        log("수신 붙음", aid, a["name"], addr[0], *(["알림: " + str(h["sq"])[:40]] if h.get("sq") else []))
+        self.push_list()
+        self.tell_focus(aid)                               # 다시 붙었는데 누가 크게 보고 있었으면 이어서
+        if self.mon["ms"] or self.mon["q"]:                # 바둑판에서 정한 새로고침 주기·화질
+            try:
+                with a["wlock"]:
+                    send_msg(c, T_MON, self.mon_payload())
+            except Exception:
+                pass
+        c.settimeout(60)
+        try:
+            while True:
+                typ, body = recv_msg(c)
+                if typ == T_STAT:                          # CPU·램 등 → 보는 쪽들의 [메인 리스트]
+                    try:
+                        d = json.loads(body.decode("utf-8"))
+                    except Exception:
+                        continue
+                    if isinstance(d, dict):
+                        with self.lock:
+                            self.stats[aid] = d
+                            vs = list(self.viewers)
+                            mv = any(v.moonv == aid for v in vs) or self.vids.get(aid, 0) > 0   # TCP 로 보는 PC 도
+                        if mv and ("gpu" in d or "top" in d):   # 고화질로 보는 PC 의 부하 — 멈칫하는 원인 찾기
+                            log("보는 PC 부하", (self.agents.get(aid) or {}).get("name", aid), "CPU %s%%" % d.get("cpu"),
+                                "램 %s%%" % d.get("ram"),
+                                *(["그래픽 %s%%" % d.get("gpu"), "그래픽메모리 %s/%sMB" % (d.get("vram"), d.get("vram_t")),
+                                   "압축 %s장 %sus" % (d.get("enc_fps"), d.get("enc_us"))] if "gpu" in d else []),
+                                *(["그래픽메모리 전용 %sMB · 넘쳐서 램 %sMB" % (d.get("gm_ded"), d.get("gm_shr"))] if d.get("gm_ded") is not None else []),
+                                *(["· 그래픽메모리 많이 씀: " + ", ".join(d["gpm"])] if d.get("gpm") else []),
+                                "송출 우선순위 %s" % d.get("sp", "?"),
+                                *(["· 많이 씀: " + ", ".join(d["top"])] if d.get("top") else []))
+                        p = self.stat_payload()
+                        for v in vs:
+                            v.offer("_stat", T_STAT, p)
+                    continue
+                if typ == T_FILE:                          # 파일 일 결과 → 부탁한 바둑판에게만 (버리지 않게 따로 줄 세움)
+                    try:
+                        hdr, _ = file_unpack(body)
+                    except Exception:
+                        continue
+                    with self.lock:
+                        v = next((x for x in self.viewers if id(x) == hdr.get("v")), None)
+                    if v:
+                        v.offer(("_f", hdr.get("rid")), T_FILE, body)
+                    continue
+                if typ == T_CUR:                           # 마우스 모양 → 그 PC 를 크게 보는 바둑판만
+                    p = self.thumb_payload(aid, body)
+                    with self.lock:
+                        vs = [v for v in self.viewers if v.focus == aid]
+                    for v in vs:
+                        v.offer("_cur", T_CUR, p)
+                    continue
+                if typ in (T_THUMB, T_BIG):
+                    p = self.thumb_payload(aid, body)
+                    with self.lock:
+                        if typ == T_THUMB:
+                            a["thumb"] = p
+                        vs = [v for v in self.viewers if typ == T_THUMB or v.focus == aid]
+                    for v in vs:
+                        v.offer(aid if typ == T_THUMB else "_big", typ, p)
+        finally:
+            with self.lock:
+                mine = a.get("sock") is c
+                if mine:
+                    a["online"], a["sock"] = False, None
+            if mine:
+                log("수신 끊김", aid)
+                self.push_list()
+
+    def run_ffget(self, c):
+        """게임 PC 에 ffmpeg.exe 를 보낸다 — 이 PC 에 깔린 것을 xz 로 한 번 줄여 두고 (약 70MB) 그대로 흘려보냄."""
+        import shutil, lzma
+        xz = os.path.join(HERE, "ffmpeg_send.xz")
+        with self.fflock:
+            src = os.path.join(HERE, "ffmpeg.exe")
+            src = src if os.path.exists(src) else os.path.realpath(shutil.which("ffmpeg") or "")
+            if not src or not os.path.isfile(src):
+                send_msg_raw = struct.pack(">Q", 0)
+                c.sendall(send_msg_raw)
+                return
+            if not os.path.exists(xz) or os.path.getmtime(xz) < os.path.getmtime(src):
+                log("ffmpeg 줄이는 중", src)
+                with open(src, "rb") as fp:
+                    data = lzma.compress(fp.read(), preset=1)
+                with open(xz + ".part", "wb") as fp:
+                    fp.write(data)
+                os.replace(xz + ".part", xz)
+        with self.ffsem:
+            size = os.path.getsize(xz)
+            c.settimeout(120)
+            c.sendall(struct.pack(">Q", size))
+            with open(xz, "rb") as fp:
+                while True:
+                    b = fp.read(1 << 20)
+                    if not b:
+                        break
+                    c.sendall(b)
+            log("ffmpeg 보냄", c.getpeername()[0], "%.0fMB" % (size / 1e6))
+
+    def run_vview(self, c, h):
+        """TCP 화면을 보고 싶은 바둑판 — 그 PC 에 "새 연결로 보내라"(T_VID) 하고, 그 연결이 오면 run_vsrc 가 이어 준다."""
+        aid = str(h.get("aid") or "")[:64]
+        with self.lock:
+            a = self.agents.get(aid)
+            sock, wl, name = (a.get("sock"), a["wlock"], a.get("name", aid)) if a else (None, None, aid)
+        if not sock:
+            return
+        sid = secrets.token_hex(8)
+        slot = {"c": c, "aid": aid, "name": name, "ev": threading.Event(), "done": threading.Event()}
+        with self.lock:
+            self.vpend[sid] = slot
+        slot["active"] = int(h.get("rate") or 60) >= 30   # 미리 받기(느리게)는 '보는 중' 이 아님 — 그 PC 작은 그림은 계속
+        req = {"sid": sid, "kbps": int(h.get("kbps") or 15000), "fps": int(h.get("fps") or 60),
+               "rate": int(h.get("rate") or 60)}
+        if h.get("way"):                                   # 시험용 찍기 방식
+            req["way"] = str(h.get("way"))[:8]
+        if h.get("prio") == 0:                             # 시험용: 게임 클라 양보 끔
+            req["prio"] = 0
+        try:
+            with wl:
+                send_msg(sock, T_VID, json.dumps(req).encode("utf-8"))
+            ok = slot["ev"].wait(25)
+        except Exception:
+            ok = False
+        with self.lock:
+            self.vpend.pop(sid, None)
+        if not ok:
+            log("TCP 화면 안 옴", name)
+            return
+        slot["done"].wait()
+
+    def run_vsrc(self, c, h):
+        """수신 PC 가 보내는 TCP 화면을 기다리던 바둑판에 그대로 흘려보낸다 (버리지 않음 — TCP 가 회선에 맞춰 고르게)."""
+        with self.lock:
+            slot = self.vpend.pop(str(h.get("sid") or ""), None)
+        if not slot:
+            return
+        v, aid, name = slot["c"], slot["aid"], slot["name"]
+        slot["ev"].set()
+        act = [slot.get("active", True)]
+
+        def vact(d):
+            with self.lock:
+                self.vids[aid] = max(0, self.vids.get(aid, 0) + d)
+            self.tell_focus(aid)
+        if act[0]:
+            vact(1)
+        log("TCP 화면 시작", name, "" if act[0] else "(미리 받기)")
+        c.settimeout(30)
+        v.settimeout(30)
+
+        def shut():
+            for x in (c, v):
+                try:
+                    x.shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
+
+        def watch():                                       # 바둑판의 조절 신호 → 수신 · 바둑판이 닫으면 수신 쪽도 끊어 압축을 멈추게
+            while True:
+                try:
+                    typ, body = recv_msg(v)
+                except socket.timeout:
+                    continue
+                except Exception:
+                    break
+                try:
+                    if typ == T_VID:
+                        on = int(json.loads(body.decode("utf-8")).get("fps") or 60) >= 30
+                        if on != act[0]:
+                            act[0] = on
+                            vact(1 if on else -1)
+                    send_msg(c, typ, body)
+                except Exception:
+                    break
+            shut()
+        threading.Thread(target=watch, daemon=True).start()
+        n, t0 = 0, time.time()
+        try:
+            while True:
+                b = c.recv(262144)
+                if not b:
+                    break
+                v.sendall(b)
+                n += len(b)
+        except Exception:
+            pass
+        finally:
+            shut()
+            if act[0]:
+                act[0] = False
+                vact(-1)
+            slot["done"].set()
+            dt = max(0.1, time.time() - t0)
+            log("TCP 화면 끝", name, "%.1f분 평균 %.1fMb/s" % (dt / 60, n * 8 / dt / 1e6))
+
+    def push_update(self, v, ids=None):
+        """중계 PC 에 있는 moonview.py 를 받을 수 있는 수신 PC 모두에 (ids 가 있으면 그 PC 들만) 보내고,
+        결과를 보는 쪽에 알린다."""
+        res = {"ver": "", "sent": [], "same": [], "old": [], "err": ""}
+        try:
+            with open(os.path.abspath(__file__), "rb") as f:
+                code = f.read()
+            res["ver"] = file_version(code) or ""
+            compile(code, "moonview.py", "exec")
+            if not res["ver"]:
+                raise ValueError("버전 표시가 없음")
+        except Exception as e:
+            res["err"] = "중계 PC 의 moonview.py 가 이상합니다: %r" % e
+            code = None
+        if code:
+            with self.lock:
+                targets = [(a["name"], a["sock"], a["wlock"], a.get("ver", "")) for k, a in self.agents.items()
+                           if a.get("online") and a.get("sock") and (not ids or k in ids)]
+            for name, sock, wl, ver in targets:
+                if ver == res["ver"]:
+                    res["same"].append(name)
+                elif ver_tuple(ver) < ver_tuple(UPDATE_MIN):
+                    res["old"].append(name)
+                else:
+                    try:
+                        with wl:
+                            send_msg(sock, T_UPDATE, code)
+                        res["sent"].append(name)
+                    except Exception:
+                        res["old"].append(name)
+        log("모두 업데이트", res["ver"], "보냄 %d / 이미 최신 %d / 옛 버전 %d" % (
+            len(res["sent"]), len(res["same"]), len(res["old"])), res["err"])
+        if v is None:                                      # 사이트 자동 업데이트 — 알릴 바둑판 없음
+            return res
+        res["view"] = bool(code) and not ids and v.ver != res["ver"] and ver_tuple(v.ver) >= ver_tuple(VIEW_UPDATE_MIN)
+        res["one"] = bool(ids)
+        v.offer("_upd", T_UPDATE, json.dumps(res, ensure_ascii=False).encode("utf-8"))
+        if res["view"]:                                    # 누른 바둑판도 새 버전으로
+            v.offer("_vupd", T_VUPDATE, code)
+
+    def site_loop(self):
+        """사이트 자동 업데이트: 30분마다 사이트에 새 버전이 있나 보고, 있으면 받아 나눠 준 뒤 중계도 다시 켠다.
+        업데이트 때 꺼져 있던 PC 는 다음 번에 옛 버전이면 마저 보낸다."""
+        import random
+        if not self.cfg.get("site_update", True):
+            log("사이트 자동 업데이트 꺼 둠 (moonview.json site_update)")
+            return
+        time.sleep(60)
+        while True:
+            try:
+                self.site_check()
+            except Exception as e:
+                log("사이트 업데이트 확인 실패", repr(e)[:160])
+            try:
+                with self.lock:
+                    stale = {k for k, a in self.agents.items() if a.get("online") and a.get("sock")
+                             and a.get("ver") != VERSION and ver_tuple(a.get("ver", "")) >= ver_tuple(UPDATE_MIN)}
+                if stale:
+                    self.push_update(None, stale)
+            except Exception as e:
+                log("옛 버전 PC 업데이트 실패", repr(e)[:160])
+            time.sleep(1800 + random.random() * 600)
+
+    def site_check(self):
+        import urllib.request, hashlib, subprocess
+        base = self.cfg.get("site_url") or SITE_URL
+        get = lambda name, n: urllib.request.urlopen(urllib.request.Request(
+            base + name + "?t=%d" % time.time(), headers={"User-Agent": "MoonViewer/" + VERSION}), timeout=60).read(n)
+        meta = json.loads(get("latest.json", 4096).decode("utf-8"))
+        ver, sha = str(meta.get("ver", "")), str(meta.get("sha256", ""))
+        if ver_tuple(ver) <= ver_tuple(VERSION):
+            return
+        if not sig_ok(("%s|%s" % (ver, sha)).encode("ascii"), str(meta.get("sig", ""))):
+            log("사이트 새 버전의 서명이 안 맞음 — 받지 않음", ver)
+            return
+        code = get("moonview.py", 20 << 20)
+        if hashlib.sha256(code).hexdigest() != sha or file_version(code) != ver:
+            log("사이트에서 받은 파일이 서명과 다름 — 쓰지 않음", ver)
+            return
+        compile(code, "moonview.py", "exec")
+        path = os.path.abspath(__file__)
+        tmp = "%s.site%d" % (path, os.getpid())
+        with open(tmp, "wb") as f:
+            f.write(code)
+        try:
+            import shutil
+            shutil.copy2(path, path[:-3] + "_prev.py")
+        except Exception:
+            pass
+        os.replace(tmp, path)
+        log("사이트에서 새 버전 받음", VERSION, "→", ver, "— 내 PC 들에 나눠 주고 중계도 다시 켠다")
+        r = self.push_update(None)
+        log("사이트 업데이트 나눔", "보냄 %d / 이미 최신 %d / 옛 버전 %d" % (len(r["sent"]), len(r["same"]), len(r["old"])))
+        with self.lock:
+            vs = list(self.viewers)
+        for v in vs:                                       # 켜져 있는 바둑판도 새 버전으로
+            if v.ver != ver and ver_tuple(v.ver) >= ver_tuple(VIEW_UPDATE_MIN):
+                v.offer("_vupd", T_VUPDATE, code)
+        time.sleep(5)
+        subprocess.Popen([sys.executable, path] + sys.argv[1:], cwd=os.path.dirname(path),
+                         creationflags=0x00000008 | 0x00000200, close_fds=True)
+        os._exit(0)
+
+    def run_viewer(self, c, addr, ver=""):
+        v = VConn(c)
+        v.ver = ver
+        c.settimeout(None)
+        with self.lock:
+            self.viewers.append(v)
+            thumbs = [(k, a["thumb"]) for k, a in self.agents.items() if a.get("thumb")]
+        log("보는 쪽 붙음", addr[0], "바둑판 버전", ver)
+        v.offer("_list", T_LIST, self.list_payload())
+        v.offer("_stat", T_STAT, self.stat_payload())
+        v.offer("_mon", T_MON, self.mon_payload())
+        for k, p in thumbs:
+            v.offer(k, T_THUMB, p)
+        threading.Thread(target=v.pump, daemon=True).start()
+        try:
+            while not v.dead:
+                typ, body = recv_msg(c)
+                if typ == T_INPUT:                         # 큰 창에서 한 조작 → 그 PC 로 그대로
+                    f = json.loads(body.decode("utf-8"))
+                    with self.lock:
+                        a = self.agents.get(str(f.pop("id", "")))
+                        sock, wl = (a.get("sock"), a["wlock"]) if a else (None, None)
+                    if sock:
+                        try:
+                            with wl:
+                                send_msg(sock, T_INPUT, json.dumps(f).encode("utf-8"))
+                        except Exception:
+                            pass
+                elif typ == T_DIAG:                        # 바둑판의 고화질 끊김 상태 — 기록만
+                    log("고화질 상태", addr[0], body.decode("utf-8", "replace")[:400])
+                elif typ == T_FILE:                        # 파일 주고받기 → 그 PC 로 (돌려줄 바둑판 표시를 붙여)
+                    try:
+                        hdr, data = file_unpack(body)
+                    except Exception:
+                        continue
+                    with self.lock:
+                        a = self.agents.get(str(hdr.pop("id", "")))
+                        sock, wl = (a.get("sock"), a["wlock"]) if a else (None, None)
+                    hdr["v"] = id(v)
+                    try:
+                        if not sock:
+                            raise OSError
+                        with wl:
+                            send_msg(sock, T_FILE, file_pack(hdr, data))
+                    except Exception:
+                        v.offer(("_f", hdr.get("rid")), T_FILE,
+                                file_pack({"rid": hdr.get("rid"), "err": "그 PC 가 지금 연결돼 있지 않습니다"}))
+                elif typ == T_UPDATE:                      # [모두 업데이트] (몸통에 ids 가 있으면 그 PC 만)
+                    ids = None
+                    try:
+                        ids = set(json.loads(body.decode("utf-8")).get("ids") or []) or None if body else None
+                    except Exception:
+                        ids = None
+                    threading.Thread(target=self.push_update, args=(v, ids), daemon=True).start()
+                elif typ == T_MON:                         # [모니터링 화면 설정] — 모든 수신 PC 에 바로
+                    f = json.loads(body.decode("utf-8"))
+                    ms, q = int(f.get("ms") or 0), int(f.get("q") or 0)
+                    self.mon = {"ms": max(50, min(5000, ms)) if ms else 0, "q": max(10, min(100, q)) if q else 0}
+                    save_cfg_items({"mon_ms": self.mon["ms"], "mon_q": self.mon["q"]})
+                    log("모니터링 화면 설정", self.mon)
+                    p = self.mon_payload()
+                    with self.lock:
+                        ags = [(a["sock"], a["wlock"]) for a in self.agents.values() if a.get("sock")]
+                        vs = list(self.viewers)
+                    for sock, wl in ags:
+                        try:
+                            with wl:
+                                send_msg(sock, T_MON, p)
+                        except Exception:
+                            pass
+                    for v2 in vs:
+                        v2.offer("_mon", T_MON, p)
+                elif typ == T_FOCUS:                       # "이 PC 크게 볼래" / "그만"
+                    f = json.loads(body.decode("utf-8"))
+                    old = v.focus
+                    v.focus = str(f.get("id") or "")[:64] or None
+                    v.focus_w = max(0, min(BIG_MAXW, int(f.get("w") or 0)))
+                    v.focus_crop = bool(f.get("crop"))
+                    for k in {old, v.focus} - {None}:
+                        self.tell_focus(k)
+                elif typ == T_MOONV:                       # 고화질로 보는 PC 바뀜
+                    old, v.moonv = v.moonv, body.decode("utf-8", "replace")[:64] or None
+                    log("고화질로 보는 PC", addr[0], v.moonv or "-")
+                    for k in {old, v.moonv} - {None}:
+                        self.tell_focus(k)
+        finally:
+            v.dead = True
+            with v.cv:
+                v.cv.notify()
+            with self.lock:
+                if v in self.viewers:
+                    self.viewers.remove(v)
+            for k in {v.focus, v.moonv} - {None}:
+                self.tell_focus(k)
+            log("보는 쪽 끊김", addr[0])
+
+
+# ───────────────────────── 수신 ─────────────────────────
+def to_jpeg(img, w, q):
+    from PIL import Image
+    if img.width != w:
+        img = img.resize((w, max(1, img.height * w // img.width)), Image.BILINEAR, reducing_gap=2.0)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=q)
+    return buf.getvalue()
+
+
+AV_TRY, AV_OK, AV_BLOCK = [0.0], [False], [False]
+
+
+def av_blocked(e):
+    """윈도우 '스마트 앱 컨트롤' 같은 앱 제어 정책이 PyAV 의 dll 을 막는 PC (12-13 no3) — 불러 볼 때마다
+    '이 앱의 일부가 차단되었습니다' 알림이 떠서, 이번 실행 동안은 다시 불러 보지 않는다 (그 뒤 import av 는 dll 을 건드리지 않고 바로 ImportError)."""
+    t = str(e).lower()
+    if "제어 정책" in t or "control policy" in t:
+        if not AV_BLOCK[0]:
+            log("PyAV 를 윈도우 앱 제어(스마트 앱 컨트롤)가 막음 — 이번 실행 동안 다시 불러 보지 않음", repr(e)[:200])
+        AV_BLOCK[0] = True
+        sys.modules["av"] = None
+    return AV_BLOCK[0]
+
+
+def ensure_av():
+    """TCP 화면에 쓰는 PyAV(동영상 압축·풀기) — 없으면 pip 로 깐다 (약 40MB, 10분에 한 번만 시도)."""
+    if AV_BLOCK[0]:
+        return False
+    try:
+        import av  # noqa: F401
+        AV_OK[0] = True
+        return True
+    except ImportError as e:
+        if av_blocked(e):
+            return False
+    if time.time() - AV_TRY[0] < 600:
+        return False
+    AV_TRY[0] = time.time()
+    import subprocess, importlib, site
+    py = os.path.join(os.path.dirname(sys.executable), "python.exe")
+    py = py if os.path.exists(py) else sys.executable
+    out = ""
+    for extra in ([], ["--user"]):
+        try:
+            r = subprocess.run([py, "-m", "pip", "install", "--disable-pip-version-check", "-q", "av"] + extra,
+                               capture_output=True, text=True, creationflags=0x08000000, timeout=900)
+            out = (r.stderr or r.stdout or "").strip()[-200:]
+            if r.returncode == 0:
+                break
+        except Exception as e:
+            out = repr(e)
+    try:
+        site.addsitedir(site.getusersitepackages())
+    except Exception:
+        pass
+    importlib.invalidate_caches()
+    try:
+        import av  # noqa: F401
+        log("PyAV 설치됨", av.__version__)
+        AV_OK[0] = True
+        return True
+    except ImportError as e:
+        if not av_blocked(e):
+            log("PyAV 설치 실패", out, "· 불러오기 오류:", repr(e)[:300])
+        return False
+
+
+SDL_TRY = [0.0]
+
+
+def ensure_sdl():
+    """바둑판이 큰 화면을 그래픽카드로 그리는 데 쓰는 SDL2 — 없으면 pip 로 깐다 (약 3MB, 10분에 한 번만 시도)."""
+    import warnings
+    for n in range(2):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                import sdl2  # noqa: F401
+            return True
+        except Exception as e:
+            if n or time.time() - SDL_TRY[0] < 600:
+                log("그래픽카드 그리기(SDL2) 못 불러옴", repr(e)[:150])
+                return False
+        SDL_TRY[0] = time.time()
+        import subprocess, importlib
+        py = os.path.join(os.path.dirname(sys.executable), "python.exe")
+        py = py if os.path.exists(py) else sys.executable
+        for extra in ([], ["--user"]):
+            try:
+                r = subprocess.run([py, "-m", "pip", "install", "--disable-pip-version-check", "-q", "pysdl2", "pysdl2-dll"] + extra,
+                                   capture_output=True, text=True, creationflags=0x08000000, timeout=600)
+                if r.returncode == 0:
+                    break
+            except Exception:
+                pass
+        importlib.invalidate_caches()
+    return False
+
+
+VID_ENC = [("h264_nvenc", {"preset": "p1", "tune": "ull", "rc": "cbr", "zerolatency": "1", "delay": "0"}),
+           ("h264_amf", {"usage": "ultralowlatency", "rc": "cbr", "quality": "speed"}),
+           ("h264_qsv", {"preset": "veryfast", "async_depth": "1"}),
+           ("h264_mf", {"rate_control": "cbr", "scenario": "display_remoting", "hw_encoding": "1"}),
+           ("libx264", {"preset": "ultrafast", "tune": "zerolatency"})]
+VID_LIVE = [0]
+VID_NOPRIO = [False]                                       # 시험용: 보는 동안 게임 클라 양보를 끈다 (전후 비교)
+VID_CTLS = []                                              # 지금 보내는 TCP 화면들의 속도 손잡이
+
+
+def vid_one_high(ctl):
+    """한 PC 에서 '보는 중(빠르게)' 은 하나만 — 화면 찍기(AMD 찍기·ddagrab)는 한 번에 하나만 열려서, 둘이 겹치면 새 쪽이
+    못 열고 느린 방식으로 떨어졌다 (12-13 no5 실측). 새로 빠르게 된 쪽만 남기고 나머지는 미리 받기(1초 1장)로 내린다."""
+    if ctl["rate"] < 30:
+        return
+    for c in list(VID_CTLS):
+        if c is not ctl and c["rate"] >= 30:
+            c["rate"] = 1
+            c["ev"].set()
+
+
+VID_DDA = [0]                                              # 이 프로그램 안에 열려 있는 PyAV 화면 찍기 수 (한 번에 하나만 열 수 있다)
+
+
+def vid_prio(on):
+    """TCP 화면을 보내는 동안 이 프로그램을 '높음' — CPU(SetPriorityClass) + 그래픽카드 일 순서(D3DKMT, Sunshine 과 같은 방법).
+    게임이 CPU·그래픽카드를 꽉 쓰면 찍기·압축이 뒤로 밀려 1초에 20장대로 떨어졌다 (12-12 no2 23장)."""
+    import ctypes
+    k = ctypes.windll.kernel32
+    k.GetCurrentProcess.restype = ctypes.c_void_p
+    hp = ctypes.c_void_p(k.GetCurrentProcess())
+    try:
+        k.SetPriorityClass(hp, 0x8000 if on else 0x20)     # ABOVE_NORMAL / NORMAL — HIGH 는 절전 풀 때 게임 CPU 를 빼앗을 수 있어서
+    except Exception:
+        pass
+    try:
+        ctypes.windll.gdi32.D3DKMTSetProcessSchedulingPriorityClass(hp, 4 if on else 2)   # HIGH / NORMAL
+    except Exception:
+        pass
+
+
+FF = {"enc": None, "bad": {}}                              # bad: 안 된 압축기 → 그때 시각 (5분 동안은 다시 안 해 봄)
+FF_SRC = {"dda": "ddagrab=output_idx=0:framerate=%d:draw_mouse=0",                 # 화면 찍기 방식 (시험으로 고른다)
+          "ddadl": "ddagrab=output_idx=0:framerate=%d:draw_mouse=0,hwdownload,format=bgra",
+          "gfx": "gfxcapture=monitor_idx=0:capture_cursor=0:max_framerate=%d",
+          "dda12": "ddagrab=output_idx=0:framerate=%d:draw_mouse=0,scale_d3d11=format=nv12",   # 그래픽카드 안에서 nv12 로 바꿔 넘김 (AMD 는 bgra 를 바로 못 받아 error 18)
+          "amf": "vsrc_amf=monitor_index=0:framerate=%d,vpp_amf=format=nv12:in_color_range=2:out_color_range=1",
+          "amfq": "vsrc_amf=monitor_index=0:framerate=%d,vpp_amf=format=nv12:in_color_range=2:out_color_range=1"}   # 시험: AMD 화질 설정 비교용   # 보통 영상 밝기 범위로 바꿔 넘김 — 그대로 넘기면 어두운 데는 더 어둡게·밝은 데는 더 밝게 보였다 (12-13 no5 '훨씬 어두움', 바꾼 뒤 옛 방식과 밝기 같음)   # AMD 전용 찍기 — 찍기부터 압축까지 AMD 안에서 (ffmpeg 9)
+FF_OPTS = {"h264_nvenc": ["-preset", "p1", "-tune", "ull", "-rc", "vbr", "-zerolatency", "1", "-delay", "0"],
+           "h264_amf": ["-usage", "ultralowlatency", "-rc", "vbr_peak", "-quality", "balanced"]}
+FF_PEAK = 1.4    # 가변 속도(VBR): 평균은 정한 속도, 순간 최고는 1.4배까지 — 12-13 실측(같은 15Mb): 화면이 가만할 땐 속도를 반만 쓰고(15→6.5Mb)
+                 # 화질은 더 좋고(48.5→49.9dB), 열 때 첫 장 화질 40→44dB (CBR 은 열자마자 0.5초쯤 네모가 보였다 — 사용자 '치지직')
+
+
+FF_OPTS_Q = ["-usage", "ultralowlatency", "-rc", "cbr", "-quality", "balanced"]   # 시험: 옛 CBR 비교용
+
+
+def av_quick():
+    """PyAV 가 깔려 있으면 불러 둔다 (깔기는 하지 않음)."""
+    if not AV_OK[0]:
+        try:
+            import av  # noqa: F401
+            AV_OK[0] = True
+        except Exception as e:
+            av_blocked(e)
+    return AV_OK[0]
+
+
+def ff_path():
+    """그래픽카드 안에서 바로 압축할 ffmpeg.exe (moonview.py 옆) — 없으면 None."""
+    p = os.path.join(HERE, "ffmpeg.exe")
+    return p if os.path.exists(p) else None
+
+
+def ensure_ff(cfg):
+    """ffmpeg.exe 가 없으면 중계 PC 에서 받아 온다 (중계 PC 에 깔린 것을 xz 로 줄여 보냄, 약 70MB — 인터넷에서 받지 않음)."""
+    if ff_path():
+        return True
+    import lzma
+    s, part = None, os.path.join(HERE, "ffmpeg.exe.part")
+    try:
+        s = socket.create_connection((cfg["hub"], cfg["port"]), timeout=15)
+        send_msg(s, T_HELLO, json.dumps({"role": "ffget", "token": cfg["token"]}).encode("utf-8"))
+        s.settimeout(120)
+        (size,) = struct.unpack(">Q", recv_exact(s, 8))
+        if not size:
+            log("ffmpeg 못 받음 — 중계 PC 에 없음")
+            return False
+        dec, got = lzma.LZMADecompressor(), 0
+        with open(part, "wb") as fp:
+            while got < size:
+                b = s.recv(min(1 << 20, size - got))
+                if not b:
+                    raise ConnectionError("끊김")
+                got += len(b)
+                fp.write(dec.decompress(b))
+        import subprocess
+        r = subprocess.run([part, "-hide_banner", "-version"], capture_output=True, creationflags=0x08000000, timeout=30)
+        if r.returncode != 0:
+            raise ValueError("ffmpeg 실행 안 됨")
+        os.replace(part, os.path.join(HERE, "ffmpeg.exe"))
+        log("ffmpeg 받음 (그래픽카드 안에서 바로 압축)", "%.0fMB" % (size / 1e6))
+        return True
+    except Exception as e:
+        log("ffmpeg 받기 실패", repr(e)[:120])
+        try:
+            os.remove(part)
+        except Exception:
+            pass
+        return False
+    finally:
+        if s:
+            try:
+                s.close()
+            except Exception:
+                pass
+
+
+class FFStream:
+    """ffmpeg: 화면 찍기(ddagrab) → 그래픽카드 압축을 그래픽카드 안에서 끝낸다 (CPU 로 꺼내지 않음 — Sunshine 과 같은 길).
+    12-12 집 실측: CPU 코어 1개의 27% → 7%, 1초 59장. 출력은 FLV(장마다 길이가 붙음)로 받아 Annex-B 한 장씩으로 바꾼다."""
+
+    def __init__(self, enc, fps, kbps, src="dda"):
+        import subprocess, queue, collections
+        self.enc, self.q, self.ready, self.dead, self.src = enc, queue.Queue(8), False, False, src
+        self.err = collections.deque(maxlen=8)
+        pk = kbps if src == "amfq" else int(kbps * FF_PEAK)
+        cmd = [ff_path(), "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi",
+               "-i", FF_SRC[src] % fps, "-c:v", enc] + (FF_OPTS_Q if src == "amfq" else FF_OPTS[enc]) + [
+               "-b:v", "%dk" % kbps, "-maxrate", "%dk" % pk, "-bufsize", "%dk" % (pk // 2), "-g", str(fps * 60), "-bf", "0",
+               "-flush_packets", "1", "-flvflags", "no_duration_filesize", "-an", "-f", "flv", "-"]
+        self.p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                  creationflags=0x08000000 | 0x8000, bufsize=0)   # 창 없음 · 보통보다 높음
+        threading.Thread(target=self._rd, daemon=True).start()
+        self.er_th = threading.Thread(target=self._er, daemon=True)
+        self.er_th.start()
+
+    def _er(self):
+        try:
+            for ln in self.p.stderr:
+                self.err.append(ln.decode("utf-8", "replace").strip()[:160])
+        except Exception:
+            pass
+
+    def _get(self, n):
+        b = b""
+        while len(b) < n:
+            c = self.p.stdout.read(n - len(b))
+            if not c:
+                raise EOFError
+            b += c
+        return b
+
+    def _rd(self):
+        hdr = b""
+        try:
+            self._get(13)                                  # FLV 머리 9 + 앞 꼬리 4
+            while True:
+                th = self._get(11)
+                data = self._get(int.from_bytes(th[1:4], "big"))
+                self._get(4)
+                if th[0] != 9 or len(data) < 5:            # 화면(9)만
+                    continue
+                key, pt, r = (data[0] >> 4) == 1, data[1], data[5:]
+                if pt == 0:                                # 설정(SPS·PPS) — 키 장마다 앞에 붙인다
+                    o, out = 6, b""
+                    for _ in range(r[5] & 0x1F):
+                        n = int.from_bytes(r[o:o + 2], "big")
+                        out += b"\0\0\0\1" + r[o + 2:o + 2 + n]
+                        o += 2 + n
+                    for _ in range(r[o]):
+                        n = int.from_bytes(r[o + 1:o + 3], "big")
+                        out += b"\0\0\0\1" + r[o + 3:o + 3 + n]
+                        o += 2 + n
+                    hdr = out
+                    continue
+                if pt != 1:
+                    continue
+                o, out = 0, bytearray()
+                while o + 4 <= len(r):                     # 길이 4바이트 + 조각 → 시작 표시 + 조각
+                    n = int.from_bytes(r[o:o + 4], "big")
+                    out += b"\0\0\0\1" + r[o + 4:o + 4 + n]
+                    o += 4 + n
+                if not self.ready:
+                    if not key:
+                        continue
+                    self.ready = True
+                self.q.put((key, (hdr if key else b"") + bytes(out)))
+        except Exception:
+            pass
+        self.dead = True
+        try:
+            self.q.put_nowait(None)
+        except Exception:
+            pass
+
+    def gpu_high(self):
+        """그래픽카드 일 순서 '높음' (게임이 꽉 써도 찍기·압축이 밀리지 않게) — ffmpeg 가 그래픽카드를 잡은 뒤에야 된다 (그 전엔 거부, 12-12 실측)."""
+        try:
+            import ctypes
+            k = ctypes.windll.kernel32
+            k.OpenProcess.restype = ctypes.c_void_p
+            h = k.OpenProcess(0x0200 | 0x0400, False, self.p.pid)
+            if h:
+                ctypes.windll.gdi32.D3DKMTSetProcessSchedulingPriorityClass(ctypes.c_void_p(h), 4)
+                k.CloseHandle(ctypes.c_void_p(h))
+        except Exception:
+            pass
+
+    def kill(self):
+        self.dead = True
+        try:
+            self.p.kill()
+        except Exception:
+            pass
+
+
+FF_SRC_FOR = {"h264_amf": "amf"}                        # AMD: 찍기(ddagrab)의 그림을 AMF 가 못 받는다(error 18) — AMD 자체 찍기로 (12-13 no7 실측 52→57장/초, CPU 로 안 꺼냄)
+
+
+def ff_reap(th, res):
+    """켜지던 중에 버린 그래픽카드 직접 압축을 다 켜진 뒤 끈다. 예전엔 그대로 남아 혼자 계속 찍고 압축했다 —
+    바쁜 PC 는 켜는 데 10초쯤 걸려 그새 다른 PC 로 넘어가면 생겼고, 그래픽 메모리 200MB 씩 더 잡았다 (12-13 no9: 세션 하나에 ffmpeg 2개 402MB)."""
+    def go():
+        th.join()
+        f = res.get("f")
+        if f:
+            f.kill()
+            log("켜지다 버린 그래픽카드 직접 압축 끔")
+    threading.Thread(target=go, daemon=True).start()
+
+
+def ff_key(enc, src="dda"):
+    """'안 되는 것' 기록 이름 — 찍기 방식이 다르면 따로 (옛 기록 'h264_amf' = ddagrab+AMF 가 안 된 것)."""
+    src = FF_SRC_FOR.get(enc, src) if src == "dda" else src
+    return enc if src == "dda" else "%s@%s" % (enc, src)
+
+
+def ff_brief(f):
+    """잠깐 못 연 것 (다시 해 보면 되는 것) — AMD 찍기가 앞 찍기가 덜 풀려 못 열 때 등.
+    AMD 찍기는 AMD 가 아닌 PC('amfrt64.dll failed')만 '영영 안 됨' — 오류 글이 늦게 와서 빈 채로 보고 영영 안 됨으로 적은 적이 있다 (12-13 no5)."""
+    if not f.dead:
+        return False
+    th = getattr(f, "er_th", None)
+    if th:
+        th.join(0.5)                                       # 오류 글을 다 읽을 때까지 잠깐
+    if f.src == "amf":
+        return not any("amfrt64" in e for e in f.err)
+    return any("initialize capture component" in e for e in f.err)
+
+
+def ff_start(fps, kbps, src="dda", wait=4):
+    """그래픽카드 직접 압축 시작 — 첫 키 장이 나오면 돌려준다 (4초 안에 안 나오면 다음 압축기, 둘 다 안 되면 None)."""
+    if not ff_path():
+        return None
+    never = ff_never()
+    for enc in ([FF["enc"]] if FF["enc"] else []) + [e for e in FF_OPTS if e != FF["enc"]]:
+        key = ff_key(enc, src)
+        if time.time() - FF["bad"].get(key, 0) < 300 or key in never:
+            continue
+        for k in range(6):                                 # AMD 찍기는 앞 찍기가 덜 풀려 'Failed to initialize capture component' 가 날 때가 있어 몇 번 더 (12-13 no4)
+            f = FFStream(enc, fps, kbps, FF_SRC_FOR.get(enc, src) if src == "dda" else src)
+            t0 = time.time()
+            while not f.ready and not f.dead and time.time() - t0 < wait:
+                time.sleep(0.02)
+            if f.ready or not f.dead or k == 5 or not ff_brief(f):
+                break
+            log("AMD 찍기 다시", k + 1, " / ".join(f.err)[:120])
+            f.kill()
+            time.sleep(0.5)
+        if f.ready:
+            FF["enc"] = enc
+            f.gpu_high()
+            return f
+        f.kill()
+        FF["bad"][key] = time.time() - (0 if f.dead and not ff_brief(f) else 240)   # 바빠서 늦은 것·잠깐 못 연 것은 1분 뒤 다시 (죽은 것은 5분)
+        if f.dead and time.time() - t0 < 3 and not ff_brief(f):   # 바로 죽음 = 이 PC 에서는 안 되는 것 (바빠서 늦은 것·잠깐 못 연 것과 구별)
+            ff_never_add(key)
+        log("그래픽카드 직접 압축 안 됨", enc, "바로 죽음" if f.dead else "늦음", " / ".join(f.err))
+    return None
+
+
+FF_NEVER = os.path.join(HERE, "moonview_ffnever.json")
+
+
+def ff_never():
+    try:
+        with open(FF_NEVER) as fp:
+            return set(json.load(fp))
+    except Exception:
+        return set()
+
+
+def ff_never_add(enc):
+    try:
+        old = ff_never()                                   # 먼저 읽고 연다 — 예전엔 "w" 로 비운 뒤 읽어 늘 마지막 하나만 남았다 (그래서 안 되는 압축기를 매번 다시 켜 봄)
+        with open(FF_NEVER, "w") as fp:
+            json.dump(sorted(old | {enc}), fp)
+    except Exception:
+        pass
+
+
+def vid_send(cfg, req):
+    """TCP 화면 (리모트티 방식). 보는 중(60장)은 ffmpeg 로 그래픽카드 안에서 찍고 압축 (CPU 거의 안 씀),
+    미리 받기(4장)나 ffmpeg 가 없을 때는 PyAV 로 (찍은 장을 CPU 로 꺼내 압축). 둘 사이를 오갈 때 끊김 없이 넘긴다 —
+    새 쪽의 첫 키 장이 나올 때까지 옛 쪽이 계속 보낸다. 회선이 느리면 최신 장만 남기고 버린다."""
+    import ctypes, queue, fractions
+    k32 = ctypes.windll.kernel32
+    k32.GetCurrentThread.restype = ctypes.c_void_p      # 64비트 손잡이 그대로 넘기게
+    k32.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    if VID_LIVE[0] >= 2:                                   # 한 PC 에 동시에 둘까지 (그래픽카드 압축기 수 제한)
+        return
+    has_av = av_quick() or (not ff_path() and ensure_av())   # ffmpeg 가 있으면 PyAV 는 없어도 된다 (깔기를 기다리지 않음)
+    way = str(req.get("way") or "auto")                    # 시험용: pyav · dda · ddadl · gfx 하나만 쓰게 (auto = 평소)
+    VID_NOPRIO[0] = req.get("prio") == 0
+    if way in ("pyav", "pyx") and not has_av or way in FF_SRC and not ff_path():
+        return
+    if not has_av and not ff_path():
+        return
+    VID_LIVE[0] += 1
+    if VID_LIVE[0] == 1:
+        vid_prio(True)
+    s, dead = None, [False]
+    tm = [time.time()]
+    try:
+        s = socket.create_connection((cfg["hub"], cfg["port"]), timeout=10)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        send_msg(s, T_HELLO, json.dumps({"role": "vsrc", "token": cfg["token"], "sid": req.get("sid")}).encode("utf-8"))
+        s.settimeout(15)
+        fps = max(10, min(60, int(req.get("fps") or 60)))
+        kbps = max(2000, min(60000, int(req.get("kbps") or 15000)))
+        ctl = {"rate": max(1, min(fps, int(req.get("rate") or fps))), "ev": threading.Event()}
+        VID_CTLS.append(ctl)
+        vid_one_high(ctl)
+
+        def ctl_rd():                                      # 바둑판이 보내는 "지금 보는 중(60장) / 미리 받기(4장)"
+            try:
+                while not dead[0]:
+                    try:
+                        typ, body = recv_msg(s)
+                    except socket.timeout:
+                        continue
+                    if typ == T_VID:
+                        ctl["rate"] = max(1, min(fps, int(json.loads(body.decode("utf-8")).get("fps") or fps)))
+                        ctl["ev"].set()
+                        vid_one_high(ctl)
+            except Exception:
+                pass
+            dead[0] = True                                 # 바둑판이 끊음 — 보내는 쪽도 끝낸다 (예전엔 몰라서, 그림을 안 보내며 기다리던 미리 받기(no3 처럼 PyAV 없는 PC)가
+            ctl["ev"].set()                                # 끝나지 않고 '동시에 둘' 자리를 차지 → 그 뒤로 그 PC 를 열어도 TCP 화면이 안 옴 (12-13 no3 실측)
+        threading.Thread(target=ctl_rd, daemon=True).start()
+        sk = {"t": time.time(), "cap": 0, "enc": 0, "enc_s": 0.0, "send_s": 0.0}   # 5초마다 게임 PC 쪽 속도를 바둑판에 (렉 원인 가리기)
+
+        def tick(n_cap, enc_s, send_s, way):
+            sk["cap"] += n_cap
+            sk["enc"] += 1
+            sk["enc_s"] += enc_s
+            sk["send_s"] += send_s
+            if time.time() - sk["t"] >= 5:
+                dt = time.time() - sk["t"]
+                st5 = {"찍기장": round(sk["cap"] / dt), "압축장": round(sk["enc"] / dt),
+                       "압축ms": round(sk["enc_s"] / max(1, sk["enc"]) * 1000, 1),
+                       "보내기ms": round(sk["send_s"] / max(1, sk["enc"]) * 1000, 1), "속도": ctl["rate"], "방식": way}
+                send_msg(s, T_VINFO, json.dumps({"stat": st5}).encode("utf-8"))
+                sk.update(t=time.time(), cap=0, enc=0, enc_s=0.0, send_s=0.0)
+
+        def info(name, w, h):
+            tm.append(time.time())
+            d = {"enc": name, "w": w, "h": h, "kbps": kbps, "fps": fps,
+                 "걸린초": round(tm[-1] - tm[0], 2)}
+            send_msg(s, T_VINFO, json.dumps(d).encode("utf-8"))
+            log("TCP 화면 보냄", d)
+
+        def ff_pump(f):
+            """그래픽카드 직접 압축 쪽을 보낸다 — 미리 받기로 내려가거나 ffmpeg 가 멈추면 돌아온다."""
+            info(f.enc + " (그래픽카드 직접%s)" % ("" if way == "auto" else " " + way), 0, 0)
+            w5 = {"t": time.time(), "n": 0, "low": 0}
+            while not dead[0]:
+                if way == "auto" and time.time() - w5["t"] >= 5:   # 보는 중인데 1초 25장도 안 나옴 (두 번 연속) — 그래픽 메모리가 꽉 찬 바쁜 PC
+                    per = w5["n"] / (time.time() - w5["t"])
+                    w5["low"] = w5["low"] + 1 if ctl["rate"] >= 30 and per < 25 else 0
+                    w5.update(t=time.time(), n=0)
+                    if w5["low"] >= 2:                     # 12-13 no9 실측: 그래픽카드 압축 10.6장·멈춤 있음 ↔ CPU 압축 22~32장·멈춤 0
+                        PYX_UNTIL[0] = time.time() + 3600
+                        try:
+                            with open(os.path.join(HERE, "moonview_pyx.txt"), "w") as fp:
+                                fp.write(str(PYX_UNTIL[0]))
+                        except Exception:
+                            pass
+                        log("그래픽카드 압축이 1초 %.0f장뿐 — 1시간 동안 CPU 압축(리모트티 방식)으로" % per)
+                        return
+                if ctl["rate"] < 30 and way == "auto":     # 미리 받기로 내려감 — ffmpeg(그래픽 메모리 250~350MB)를 끄고 가벼운 방식으로
+                    return
+                try:
+                    it = f.q.get(timeout=3)
+                except queue.Empty:
+                    continue
+                if it is None:                             # 멈춤 (잠금 화면·해상도 바뀜 등) — 다시 시작해 본다
+                    log("그래픽카드 직접 압축 멈춤", " / ".join(f.err))
+                    time.sleep(0.5)
+                    return
+                t2 = time.perf_counter()
+                send_msg(s, T_VID, it[1])
+                w5["n"] += 1
+                tick(1, 0.0, time.perf_counter() - t2, "직접")
+
+        def dda_close(i):
+            try:
+                i.close()
+            except Exception:
+                pass
+            VID_DDA[0] -= 1
+
+        def pyx_now():
+            return way == "pyx" or (way == "auto" and time.time() < PYX_UNTIL[0])
+
+        def ff_can():
+            return way == "auto" and not pyx_now() and ff_path() and any(time.time() - FF["bad"].get(ff_key(e), 0) >= 300 and ff_key(e) not in ff_never() for e in FF_OPTS)
+
+        def lite_run():
+            """미리 받기 — 그래픽 메모리를 전혀 안 쓰는 가벼운 방식: 윈도우 기본 찍기(GDI) + CPU 압축(x264), 1초에 1장.
+            (12-12 no2 실측: 예전 미리 받기는 그 PC 그래픽 메모리를 494MB 잡아 넘침을 450→690MB 로 키웠다 — 옆 PC 게임까지 버벅임)
+            보는 중으로 올라가면 그래픽카드 직접 압축을 뒤에서 준비하는 동안 이걸로 빠르게 이어 보내고, 준비되면 그걸 돌려준다."""
+            try:
+                ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))   # 화면 배율과 상관없이 진짜 픽셀
+            except Exception:
+                pass
+            st = {"fstart": None, "pstart": None, "ret": None}
+            try:
+                st["ret"] = lite_loop(st)
+                return st["ret"]
+            finally:
+                th = st["fstart"]
+                if th and (th.is_alive() or st["res"].get("f") not in (None, st["ret"])):   # 켜지는 중이거나, 다 켜졌는데 안 쓰고 끝남
+                    ff_reap(th, st["res"])
+                pt = st["pstart"]                          # 미리 열던 PyAV 찍기도 — 넘겨주지 않았으면 닫는다
+                if pt and not (isinstance(st["ret"], tuple)):
+                    def close_p(pt=pt):
+                        pt.join()
+                        pp = pt.pres.get("p")
+                        if pp:
+                            dda_close(pp[0])
+                    threading.Thread(target=close_p, daemon=True).start()
+
+        def lite_loop(st):
+            import av
+            from PIL import ImageGrab
+            enc, pts, fstart, res, pstart = None, 0, None, {}, None
+            gdi = way == "gdi"                             # 그래픽카드를 안 쓰는 보기: 윈도우 기본 찍기 + 줄이기 + CPU 압축 (그래픽 메모리 넘치는 PC 용, 12-13 no9·no17)
+            while not dead[0]:
+                t1 = time.time()
+                if pstart and ctl["rate"] < 30 and not pstart.is_alive():   # 미리 열던 PyAV 를 안 쓰게 됨 — 그래픽 메모리 놓기
+                    pp = pstart.pres.get("p")
+                    if pp:
+                        dda_close(pp[0])
+                    pstart = st["pstart"] = None
+                if ctl["rate"] >= 30 and not gdi:
+                    if not ff_can():                       # 그래픽카드 직접이 안 되는 PC (AMD·인텔) — PyAV 를 뒤에서 열고, 열리면 넘긴다
+                        if not pstart:
+                            pres = {}
+                            pstart = threading.Thread(target=lambda: pres.update(p=pyav_open()), daemon=True)
+                            pstart.pres = pres
+                            pstart.start()
+                            st["pstart"] = pstart
+                        elif not pstart.is_alive():
+                            return ("pyav", pstart.pres.get("p"))
+                    elif not fstart:
+                        fstart = threading.Thread(target=lambda r=res: r.update(f=ff_start(fps, kbps, wait=10)), daemon=True)   # 바쁜 PC 는 첫 장까지 몇 초
+                        fstart.start()
+                        st.update(fstart=fstart, res=res)
+                    elif not fstart.is_alive():
+                        f = res.get("f")
+                        if f and ctl["rate"] >= 30:
+                            return f
+                        if f:
+                            f.kill()
+                        if not f:
+                            return "pyav"
+                        fstart, res = None, {}
+                        st["fstart"] = None
+                input_desk()
+                im = grab_scaled(GDI_W) if gdi else ImageGrab.grab()
+                if not enc:
+                    enc = av.CodecContext.create("libx264", "w")
+                    enc.width, enc.height, enc.pix_fmt = im.width // 2 * 2, im.height // 2 * 2, "yuv420p"
+                    enc.time_base, enc.framerate = fractions.Fraction(1, fps), fps
+                    enc.gop_size, enc.max_b_frames = fps * 600, 0
+                    enc.options = {"preset": "veryfast", "tune": "zerolatency", "crf": "20", "threads": "4" if gdi else "2"}   # ultrafast 는 네모 경계 다듬기(디블록)를 꺼서 열 때 잠깐 네모가 보였다 — 1장 5→9ms 라 그대로 가벼움 (12-13)
+                    enc.open()
+                    info("x264 (그래픽카드 안 씀)" if gdi else "x264 (가벼운 미리 받기)", enc.width, enc.height)
+                fr = av.VideoFrame.from_image(im).reformat(width=enc.width, height=enc.height, format="yuv420p")
+                fr.pts = pts
+                pts += 1
+                t2 = time.perf_counter()
+                pks = enc.encode(fr)
+                t3 = time.perf_counter()
+                for pk in pks:
+                    send_msg(s, T_VID, bytes(pk))
+                tick(1, t3 - t2, time.perf_counter() - t3, "GDI" if gdi else "가벼움")
+                if ctl["rate"] < 30:                       # 1초에 1장 (보기로 바뀌면 바로 깸)
+                    ctl["ev"].clear()
+                    ctl["ev"].wait(max(0.0, 1.0 - (time.time() - t1)))
+                elif gdi:
+                    ctl["ev"].clear()
+                    ctl["ev"].wait(max(0.0, 1.0 / ctl["rate"] - (time.time() - t1)))
+            return None
+
+        def pyav_open():
+            """PyAV 찍기·압축기 열기 (AMF 는 여는 데 0.3~0.6초) — 가벼운 방식이 그림을 보내는 동안 뒤에서 미리 연다."""
+            import av
+            inp = None
+            input_desk()
+            try:
+                for i in range(8):                         # 방금 닫은 찍기가 아직 안 풀렸으면 잠깐 기다렸다 다시
+                    try:
+                        # dup_frames=0 — 화면이 안 바뀌어도 1초 60번 그래픽카드에서 꺼내 압축하던 것을 새 그림일 때만 (모든 PC).
+                        # 12-13 no9 같은 화면 실측: 리모트티 1초 14번 바뀜 ↔ 문뷰 4.4번 (같은 그림을 20장씩 꺼내 보내느라 꽉 찬 그래픽카드를 더 막음)
+                        # 12-13 no11: 클라 16개가 싸워 CPU 100% 인데 화면은 1초 16번만 바뀜 — 같은 그림 44장 꺼내기·압축(문뷰 CPU 6~18%)을 게임에 돌려준다
+                        inp = av.open("ddagrab=output_idx=0:framerate=%d:draw_mouse=0:dup_frames=0,hwdownload,format=bgra" % (min(fps, 30) if pyx_now() else fps), format="lavfi",   # CPU 압축이면 찍기도 30장 (꺼내기 반)
+                                      container_options={"probesize": "32", "analyzeduration": "0"})   # 길게 살펴보지 않고 바로
+                        VID_DDA[0] += 1
+                        break
+                    except Exception as ex:
+                        if i == 0:
+                            log("PyAV 찍기 열기 다시", repr(ex)[:80], "열린 찍기 %d" % VID_DDA[0])
+                        if i == 7 or dead[0]:
+                            raise
+                        time.sleep(0.4)
+                vs = inp.streams.video[0]
+                enc, fmt, why = None, "bgra", []
+                pyx = pyx_now()                            # 리모트티처럼: 찍은 장을 바로 CPU 로 꺼내 CPU 로 압축 — 그래픽카드 압축기(그래픽 메모리 200~400MB)를 안 씀 (12-13 no9)
+                # ultrafast·일꾼 4 — superfast·6 보다 압축 CPU 가 절반 (집 PC 실측 장당 27→12ms). 13번처럼 CPU 100% 인 PC 에서 문뷰가 12~20% 먹던 것을 줄인다 (12-13)
+                for name, opts in ([("libx264", {"preset": "ultrafast", "tune": "zerolatency", "threads": "4"})] if pyx else VID_ENC):
+                    try:
+                        fmts = [x.name for x in av.Codec(name, "w").video_formats or []]
+                        fmt = "yuv420p" if pyx else ("bgra" if "bgra" in fmts else ("nv12" if "nv12" in fmts else "yuv420p"))
+                        e = av.CodecContext.create(name, "w")
+                        w0, h0 = vs.codec_context.width, vs.codec_context.height
+                        # 크기는 그대로 (2560) — 1920 으로 줄였더니 리모트티보다 흐렸다 (12-13 사용자 '화질도 훨씬 좋고'). 바쁜 PC 는 어차피 1초 10~30장이라 CPU 압축도 가볍다
+                        e.width, e.height = w0 // 2 * 2, h0 // 2 * 2
+                        e.pix_fmt, e.time_base, e.framerate = fmt, fractions.Fraction(1, fps), fps
+                        kb = int(kbps * 1.3) if pyx else kbps   # ultrafast 는 같은 속도에서 조금 거칠어 — 회선은 여유 있어 양을 늘려 메운다
+                        e.bit_rate, e.gop_size, e.max_b_frames = kb * 1000, fps * 60, 0
+                        e.options = dict(opts, maxrate=str(kb * 1000), bufsize=str(kb * 500))
+                        e.open()
+                        enc = e
+                        break
+                    except Exception as ex:
+                        why.append("%s %s" % (name, str(ex)[:60]))
+                if not enc:
+                    log("TCP 화면 압축기 없음", "; ".join(why))
+                    dda_close(inp)
+                    return None
+                return inp, vs, enc, fmt
+            except Exception:
+                if inp:
+                    dda_close(inp)
+                raise
+
+        def pyav_run(prep=None):
+            """PyAV 쪽 (찍은 장을 CPU 로 꺼내 압축). 보는 중으로 올라가 그래픽카드 직접 압축이 준비되면 그걸 돌려준다."""
+            inp, th, stop, f, fstart = None, None, [False], None, None
+            try:
+                prep = prep or pyav_open()
+                if not prep:
+                    dead[0] = True
+                    return None
+                inp, vs, enc, fmt = prep
+                info(enc.name, enc.width, enc.height)
+                q, cap = queue.Queue(2), [0]
+
+                def rd():                                  # 찍기는 따로 — 압축·보내기가 밀려도 최신 장만 남긴다
+                    try:
+                        k32.SetThreadPriority(k32.GetCurrentThread(), 2)   # HIGHEST
+                        for pkt in inp.demux(vs):
+                            for fr in pkt.decode():
+                                if stop[0] or dead[0]:
+                                    return
+                                cap[0] += 1
+                                while True:
+                                    try:
+                                        q.put_nowait(fr)
+                                        break
+                                    except queue.Full:
+                                        try:
+                                            q.get_nowait()
+                                        except queue.Empty:
+                                            pass
+                                if ctl["rate"] < fps:      # 미리 받기 — 천천히 찍는다 (바뀌면 바로 깸)
+                                    ctl["ev"].clear()
+                                    ctl["ev"].wait(1.0 / ctl["rate"])
+                            if stop[0] or dead[0]:
+                                return
+                    except Exception as ex:
+                        if not stop[0]:
+                            log("TCP 화면 찍기 멈춤", repr(ex)[:120])
+                            dead[0] = True
+                th = threading.Thread(target=rd, daemon=True)
+                th.start()
+                k32.SetThreadPriority(k32.GetCurrentThread(), 2)
+                pts, fstart, last_fr, t_enc = 0, None, None, 0.0
+                while not dead[0]:
+                    if way == "auto" and ctl["rate"] < 30 and has_av:   # 미리 받기로 내려감 — 그래픽 메모리를 놓고 가벼운 방식으로
+                        if f:
+                            f.kill()
+                        return None
+                    if ctl["rate"] >= 30 and ff_can() and not f and not fstart:
+                        res = {}                           # 보는 중으로 올라감 — 그래픽카드 직접 압축을 뒤에서 준비 (그동안 이쪽이 계속 보냄)
+                        fstart = threading.Thread(target=lambda r=res: r.update(f=ff_start(fps, kbps)), daemon=True)
+                        fstart.res = res
+                        fstart.start()
+                    if fstart and not fstart.is_alive():
+                        f, fstart = fstart.res.get("f"), None
+                        if f and ctl["rate"] >= 30:
+                            return f                       # 준비됨 — 이제 그쪽으로 (첫 장이 키 장이라 바로 이어짐)
+                        if f:
+                            f.kill()
+                            f = None
+                    if enc.name == "libx264" and fps > 30:  # CPU 압축(바쁜 PC)은 1초 30장까지 — 기다리는 동안 들어온 것 중 최신 장을 쓴다
+                        w_ = t_enc + 1 / 30.0 - time.time()
+                        if 0 < w_ < 0.05:
+                            time.sleep(w_)
+                    try:
+                        fr = q.get(timeout=0.5)
+                        last_fr = fr
+                    except queue.Empty:            # 화면이 안 바뀌면 찍기가 장을 안 준다 — 1초에 한 번 마지막 그림을 다시 보내 끊긴 줄로 안 보이게 (30초 시간 초과)
+                        if last_fr is None or time.time() - t_enc < 1.0:
+                            continue
+                        fr = last_fr
+                    t_enc = time.time()
+                    if fmt != "bgra" or fr.width != enc.width:
+                        fr = fr.reformat(width=enc.width, height=enc.height, format=fmt)
+                    fr.pts = pts
+                    pts += 1
+                    t1 = time.perf_counter()
+                    pks = enc.encode(fr)
+                    t2 = time.perf_counter()
+                    for pk in pks:
+                        send_msg(s, T_VID, bytes(pk))
+                    n_cap, cap[0] = cap[0], 0
+                    tick(n_cap, t2 - t1, time.perf_counter() - t2, "꺼내기")
+                return None
+            finally:
+                stop[0] = True
+                if fstart:                                 # 켜는 중이었거나 다 켜졌는데 아직 안 넘겨받음
+                    ff_reap(fstart, fstart.res)
+                if th:
+                    th.join(2)
+                try:
+                    if inp:
+                        dda_close(inp)
+                except Exception:
+                    pass
+
+        while not dead[0]:
+            f = None
+            if way in FF_SRC:                              # 시험: 그 방식만 (안 되면 끝)
+                f = None
+                for enc in ([FF["enc"]] if FF["enc"] else []) + [e for e in FF_OPTS if e != FF["enc"]]:
+                    f = FFStream(enc, fps, kbps, way)
+                    t0 = time.time()
+                    while not f.ready and not f.dead and time.time() - t0 < 15:   # 바쁜 PC 에선 첫 장까지 몇 초 걸린다
+                        time.sleep(0.02)
+                    if f.ready:
+                        break
+                    log("시험 방식 안 됨", way, enc, " / ".join(f.err))
+                    f.kill()
+                    f = None
+                if not f:
+                    break
+                f.gpu_high()
+            elif way == "auto" and ctl["rate"] >= 30 and not has_av:   # PyAV 없음 — 바로 그래픽카드 직접 압축
+                f = ff_start(fps, kbps, wait=10)
+            if not f:
+                if not has_av:                             # PyAV 없음 (no3): 미리 받기는 안 보냄 (그래픽 메모리 아끼기), 보기만 그래픽카드 직접
+                    if ctl["rate"] < 30:
+                        ctl["ev"].clear()
+                        ctl["ev"].wait(1.0)
+                        continue
+                    break
+                if way == "gdi":
+                    lite_run()
+                    break
+                if way == "auto":                          # 미리 받기, 또는 처음부터 보는 중이어도 — 가벼운 방식으로 바로 그림을 보내면서 그래픽카드 직접 압축을 뒤에서 준비
+                    r = lite_run()
+                    f = pyav_run(r[1]) if isinstance(r, tuple) else (pyav_run() if r == "pyav" else r)
+                else:
+                    f = pyav_run()
+            if f:
+                try:
+                    ff_pump(f)
+                finally:
+                    f.kill()
+    except Exception as e:
+        if not isinstance(e, (OSError, ConnectionError)):
+            log("TCP 화면 오류", repr(e)[:160])
+    finally:
+        dead[0] = True
+        try:
+            VID_CTLS.remove(ctl)
+        except Exception:
+            pass
+        try:
+            if s:
+                s.close()
+        except Exception:
+            pass
+        VID_LIVE[0] -= 1
+        if VID_LIVE[0] <= 0:
+            vid_prio(False)
+
+
+def agent_reader(s, focus):
+    """중계가 보내는 "크게 보내줘(폭)/그만(0)" 을 듣는다."""
+    buf = b""
+    try:
+        while True:
+            try:
+                chunk = s.recv(65536)
+            except socket.timeout:
+                continue
+            if not chunk:
+                break
+            buf += chunk
+            while len(buf) >= 4:
+                (n,) = struct.unpack(">I", buf[:4])
+                if n < 1 or n > MAX_MSG:
+                    raise ConnectionError("이상한 길이")
+                if len(buf) < 4 + n:
+                    break
+                typ, body, buf = buf[4], buf[5:4 + n], buf[4 + n:]
+                if typ == T_FOCUS:
+                    f = json.loads(body.decode("utf-8"))
+                    focus["w"] = max(0, min(BIG_MAXW, int(f.get("w") or 0)))
+                    focus["crop"] = bool(f.get("crop")) and bool(focus["w"])
+                    focus["moon"] = bool(f.get("moon"))
+                    focus["ev"].set()
+                elif typ == T_UPDATE:
+                    self_update(body)
+                elif typ == T_VID:                         # TCP 화면 보내기 시작 — 새 연결로 따로
+                    threading.Thread(target=vid_send, args=(focus.get("cfg"), json.loads(body.decode("utf-8"))),
+                                     daemon=True).start()
+                elif typ == T_MON:                         # 바둑판에서 정한 새로고침 주기·화질
+                    f = json.loads(body.decode("utf-8"))
+                    focus["mon"] = (int(f.get("ms") or 0), int(f.get("q") or 0))
+                    focus["ev"].set()
+                elif typ == T_FILE:                        # 파일 주고받기 — 따로 도는 일꾼에게
+                    if focus.get("fq"):
+                        focus["fq"].put(body)
+                elif typ == T_INPUT:
+                    try:
+                        do_input(crop_input(json.loads(body.decode("utf-8")), focus.get("rect")))
+                    except Exception as e:
+                        log("조작 실패", repr(e))
+                    focus["ev"].set()                      # 누른 결과를 바로 찍어 보낸다
+    except Exception:
+        pass
+    focus["alive"] = False
+    focus["ev"].set()
+
+
+def crop_input(ev, rect):
+    """클라 하나만 보는 중이면, 큰 창에서의 위치(그 클라 안 비율)를 화면 전체 비율로 바꾼다."""
+    if rect and "x" in ev and "y" in ev:
+        ev["x"] = rect[0] + float(ev["x"]) * rect[2]
+        ev["y"] = rect[1] + float(ev["y"]) * rect[3]
+    return ev
+
+
+def client_rect_under_cursor(hwnd=None):
+    """마우스가 올라가 있는 창(또는 hwnd)의 '안쪽'(게임 화면) 자리 — 진짜 픽셀. 클라 하나로 보기 어려우면 None."""
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    u.WindowFromPoint.restype = ctypes.c_void_p
+    u.WindowFromPoint.argtypes = [wintypes.POINT]
+    u.GetAncestor.restype = ctypes.c_void_p
+    u.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    u.IsWindow.argtypes = u.IsWindowVisible.argtypes = u.IsIconic.argtypes = [ctypes.c_void_p]
+    u.GetClientRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.RECT)]
+    u.ClientToScreen.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.POINT)]
+    if not hwnd:
+        pt = wintypes.POINT()
+        u.GetCursorPos(ctypes.byref(pt))
+        hwnd = u.GetAncestor(u.WindowFromPoint(pt), 2)          # GA_ROOT — 그 창의 맨 위 창
+    if not hwnd or not u.IsWindow(hwnd) or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
+        return None, None
+    r = wintypes.RECT()
+    u.GetClientRect(hwnd, ctypes.byref(r))
+    p = wintypes.POINT(0, 0)
+    u.ClientToScreen(hwnd, ctypes.byref(p))
+    W, H = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+    x0, y0 = max(0, p.x), max(0, p.y)
+    x1, y1 = min(W, p.x + r.right), min(H, p.y + r.bottom)
+    w, h = x1 - x0, y1 - y0
+    if w < 160 or h < 120 or w * h > W * H * 0.6:           # 너무 작거나 화면 거의 전체(바탕화면 등)면 안 자른다
+        return None, None
+    return hwnd, (x0, y0, w, h)
+
+
+def self_update(code):
+    """중계가 보낸 새 moonview.py 로 바꾸고 이 수신을 다시 켠다. 파일이 깨졌으면 아무것도 안 바꾼다."""
+    import shutil, subprocess
+    try:
+        new = file_version(code)
+        if not new:
+            raise ValueError("버전 표시가 없음")
+        compile(code, "moonview.py", "exec")
+    except Exception as e:
+        log("업데이트 거절 — 받은 파일이 이상함", repr(e))
+        return
+    if new == VERSION:
+        return
+    path = os.path.abspath(__file__)
+    try:
+        tmp = "%s.new%d" % (path, os.getpid())
+        with open(tmp, "wb") as f:
+            f.write(code)
+        try:
+            shutil.copy2(path, path[:-3] + "_prev.py")       # 바로 전 버전은 moonview_prev.py 로 남겨 둔다
+        except Exception:
+            pass
+        try:
+            os.replace(tmp, path)
+        except PermissionError:                            # 누가 붙잡고 있음 (회사 PC 에서 겪음) — 이름만 바꿔 치우고 넣기
+            os.replace(path, "%s_old%d.py" % (path[:-3], int(time.time())))
+            os.replace(tmp, path)
+        log("업데이트 받음", VERSION, "→", new, "— 다시 켠다")
+        subprocess.Popen([sys.executable, path] + sys.argv[1:], cwd=os.path.dirname(path),
+                         creationflags=0x00000008 | 0x00000200, close_fds=True)   # 따로 떨어진 새 프로세스로
+    except Exception as e:
+        log("업데이트 실패", repr(e))
+        return
+    os._exit(0)
+
+
+# 방향키·Home·Del 처럼 "확장키" 표시가 있어야 제대로 먹는 키들
+EXT_VK = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0x6F, 0x90, 0xA3, 0xA5}
+BTN = {1: (0x0002, 0x0004), 2: (0x0020, 0x0040), 3: (0x0008, 0x0010)}   # 왼쪽·가운데·오른쪽 (누름, 뗌)
+
+
+def do_input(ev):
+    """보는 쪽이 큰 창에서 한 조작을 이 PC 에서 그대로 한다. x·y 는 화면 비율(0~1) — 주 모니터 기준."""
+    input_desk()
+    import ctypes
+    u = ctypes.windll.user32
+    t = ev.get("t")
+    if "x" in ev:
+        x = int(min(1.0, max(0.0, float(ev["x"]))) * 65535)
+        y = int(min(1.0, max(0.0, float(ev["y"]))) * 65535)
+        u.mouse_event(0x8001, x, y, 0, 0)                   # MOVE | ABSOLUTE
+    if t in ("d", "u") and int(ev.get("b", 0)) in BTN:
+        u.mouse_event(BTN[int(ev["b"])][0 if t == "d" else 1], 0, 0, 0, 0)
+    elif t == "w":
+        u.mouse_event(0x0800, 0, 0, int(ev.get("d", 0)), 0)  # 바퀴 (+120 위, -120 아래)
+    elif t == "k":
+        vk = int(ev.get("v", 0)) & 0xFF
+        if vk:
+            flags = (0 if ev.get("d") else 0x0002) | (0x0001 if vk in EXT_VK else 0)
+            u.keybd_event(vk, u.MapVirtualKeyW(vk, 0) & 0xFF, flags, 0)
+
+
+def _pyx_load():
+    """업데이트·재시작해도 '바쁜 PC' 기억이 남게 파일로 (12-13: 업데이트마다 잊어 열 때 다시 10초 끊김)."""
+    try:
+        with open(os.path.join(HERE, "moonview_pyx.txt")) as fp:
+            return [float(fp.read().strip() or 0)]
+    except Exception:
+        return [0.0]
+
+
+PYX_UNTIL = _pyx_load()                                          # 이때까지는 그래픽카드 압축 대신 CPU 압축(리모트티 방식) — 바빠서 그래픽카드 압축이 1초 25장도 못 낸 PC
+GDI_W = 1920                                               # 그래픽카드 안 쓰는 보기의 폭 (2560 → 1920 으로 줄여 CPU 압축을 가볍게)
+IS_SYS = [False]                                           # 로그인 화면용 수신(SYSTEM)이면 True
+_DESK = threading.local()
+
+
+def input_desk():
+    """로그인 화면용 수신만: 이 스레드를 '지금 앞에 보이는 화면'(로그인·잠금·바탕화면)으로 옮긴다 — 리모트티처럼 거기서도 찍고 누르게."""
+    if not IS_SYS[0]:
+        return
+    import ctypes
+    u = ctypes.windll.user32
+    u.OpenInputDesktop.restype = ctypes.c_void_p
+    h = u.OpenInputDesktop(0, False, 0x10000000)
+    if not h:
+        return
+    old = getattr(_DESK, "h", None)
+    if u.SetThreadDesktop(ctypes.c_void_p(h)):
+        _DESK.h = h
+        if old:
+            u.CloseDesktop(ctypes.c_void_p(old))
+    else:
+        u.CloseDesktop(ctypes.c_void_p(h))
+
+
+def grab_scaled(tw, src=None):
+    """주 모니터를 찍으면서 바로 폭 tw 로 곱게 줄인다 (HALFTONE). 윈도우 함수가 직접 하므로
+    그동안 파이썬이 쉬지 않고 압축·전송을 동시에 할 수 있다 — 크게 보기 초당 장수를 올리려고."""
+    input_desk()
+    import ctypes
+    from ctypes import wintypes
+    from PIL import Image
+    u, g = ctypes.windll.user32, ctypes.windll.gdi32
+    vp = ctypes.c_void_p
+    u.GetDC.restype, u.GetDC.argtypes = vp, [vp]
+    u.ReleaseDC.argtypes = [vp, vp]
+    g.CreateCompatibleDC.restype, g.CreateCompatibleDC.argtypes = vp, [vp]
+    g.CreateDIBSection.restype = vp
+    g.CreateDIBSection.argtypes = [vp, vp, wintypes.UINT, ctypes.POINTER(vp), vp, wintypes.DWORD]
+    g.SelectObject.restype, g.SelectObject.argtypes = vp, [vp, vp]
+    g.DeleteObject.argtypes, g.DeleteDC.argtypes = [vp], [vp]
+    g.SetStretchBltMode.argtypes = [vp, ctypes.c_int]
+    g.SetBrushOrgEx.argtypes = [vp, ctypes.c_int, ctypes.c_int, vp]
+    g.StretchBlt.argtypes = [vp] + [ctypes.c_int] * 4 + [vp] + [ctypes.c_int] * 4 + [wintypes.DWORD]
+
+    class BIH(ctypes.Structure):
+        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                    ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                    ("biSizeImage", wintypes.DWORD), ("x", ctypes.c_long), ("y", ctypes.c_long),
+                    ("used", wintypes.DWORD), ("imp", wintypes.DWORD)]
+
+    W, H = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+    sx, sy, sw, sh = src or (0, 0, W, H)                   # src = 클라 하나 자리 (없으면 화면 전체)
+    tw = max(16, min(int(tw), sw))
+    th = max(1, sh * tw // sw)
+    sdc = u.GetDC(None)
+    mdc = g.CreateCompatibleDC(sdc)
+    bi = BIH(ctypes.sizeof(BIH), tw, -th, 1, 32, 0, 0, 0, 0, 0, 0)
+    bits = vp()
+    bmp = g.CreateDIBSection(mdc, ctypes.byref(bi), 0, ctypes.byref(bits), None, 0)
+    old = g.SelectObject(mdc, bmp)
+    try:
+        g.SetStretchBltMode(mdc, 4)                        # HALFTONE — 글자가 깨지지 않게 곱게 줄이기
+        g.SetBrushOrgEx(mdc, 0, 0, None)
+        if not g.StretchBlt(mdc, 0, 0, tw, th, sdc, sx, sy, sw, sh, 0x00CC0020):
+            raise OSError("화면을 못 찍음")
+        data = ctypes.string_at(bits, tw * th * 4)
+    finally:
+        g.SelectObject(mdc, old)
+        g.DeleteObject(bmp)
+        g.DeleteDC(mdc)
+        u.ReleaseDC(None, sdc)
+    return Image.frombuffer("RGB", (tw, th), data, "raw", "BGRX", 0, 1)
+
+
+def agent_grabber(focus, shots):
+    """크게 보는 동안 화면을 쉬지 않고 찍어 둔다 — 압축·전송과 동시에 돌아서 초당 장수가 올라간다."""
+    import ctypes
+    try:                                                   # 화면 배율(150% 등)과 상관없이 진짜 픽셀로 찍게
+        ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        pass
+    hwnd = None                                            # (예전엔 이 줄을 '높음'으로 돌렸는데 고화질로 넘어가는 동안 게임을 눌러 멈칫 — 보통으로)
+    while focus["alive"]:
+        if not focus["w"]:
+            hwnd, focus["rect"] = None, None
+            time.sleep(0.1)
+            continue
+        t0 = time.time()
+        src = None
+        if focus.get("crop"):                              # 클라 하나만 — 처음엔 마우스 밑의 창을 고르고 그 창을 따라간다
+            try:
+                hwnd, src = client_rect_under_cursor(hwnd)
+            except Exception:
+                hwnd, src = None, None
+            if src:
+                W, H = ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
+                focus["rect"] = (src[0] / W, src[1] / H, src[2] / W, src[3] / H)
+            else:
+                focus["rect"] = None
+        else:
+            hwnd, focus["rect"] = None, None
+        try:
+            img = grab_scaled(focus["w"], src)
+            time.sleep(max(0.0, 1 / (40 if src else 30) - (time.time() - t0)))   # 온 화면은 1초에 30장까지 — 쉬지 않고 찍으면 게임 PC 를 눌러 멈칫
+        except Exception:
+            time.sleep(0.2)                                # 잠금 화면 등
+            continue
+        with shots["cv"]:
+            shots["img"], shots["t"] = img, time.time()
+            shots["cv"].notify_all()
+
+
+def cursor_shape(cache):
+    """그 PC 의 지금 마우스 모양 — 바뀌었으면 .cur 파일 내용(숨김이면 b""), 그대로면 None.
+    큰 창에서도 Moonlight 와 같은 마우스 모양이 보이게 (바뀔 때 '원래 화살표'로 튀지 않게)."""
+    input_desk()
+    import ctypes
+    from ctypes import wintypes
+    u, g = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")      # 따로 불러 다른 곳의 argtypes 와 안 섞이게
+    vp = ctypes.c_void_p
+
+    class CI(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD), ("hCursor", vp), ("pt", wintypes.POINT)]
+
+    class II(ctypes.Structure):
+        _fields_ = [("fIcon", wintypes.BOOL), ("xHot", wintypes.DWORD), ("yHot", wintypes.DWORD),
+                    ("hbmMask", vp), ("hbmColor", vp)]
+
+    class BM(ctypes.Structure):
+        _fields_ = [("bmType", ctypes.c_long), ("bmWidth", ctypes.c_long), ("bmHeight", ctypes.c_long),
+                    ("bmWidthBytes", ctypes.c_long), ("bmPlanes", wintypes.WORD), ("bmBitsPixel", wintypes.WORD),
+                    ("bmBits", vp)]
+
+    class BIH(ctypes.Structure):
+        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                    ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                    ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long),
+                    ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+
+    u.GetIconInfo.argtypes = [vp, vp]
+    u.DrawIconEx.argtypes = [vp, ctypes.c_int, ctypes.c_int, vp, ctypes.c_int, ctypes.c_int, wintypes.UINT, vp, wintypes.UINT]
+    g.GetObjectW.argtypes = [vp, ctypes.c_int, vp]
+    g.DeleteObject.argtypes = [vp]
+    g.CreateCompatibleDC.restype, g.CreateCompatibleDC.argtypes = vp, [vp]
+    g.CreateDIBSection.restype, g.CreateDIBSection.argtypes = vp, [vp, vp, wintypes.UINT, vp, vp, wintypes.DWORD]
+    g.SelectObject.restype, g.SelectObject.argtypes = vp, [vp, vp]
+    g.DeleteDC.argtypes = [vp]
+    ci = CI()
+    ci.cbSize = ctypes.sizeof(CI)
+    if not u.GetCursorInfo(ctypes.byref(ci)):
+        return None
+    key = (ci.hCursor or 0) if ci.flags & 1 else 0
+    if key == cache.get("k"):
+        return None
+    cache["k"] = key
+    if not key:
+        return b""
+    ii = II()
+    if not u.GetIconInfo(ci.hCursor, ctypes.byref(ii)):
+        return None
+    try:
+        bm = BM()
+        g.GetObjectW(ii.hbmColor or ii.hbmMask, ctypes.sizeof(BM), ctypes.byref(bm))
+        w, h = bm.bmWidth, bm.bmHeight if ii.hbmColor else bm.bmHeight // 2
+        hx, hy = ii.xHot, ii.yHot
+    finally:
+        for b in (ii.hbmMask, ii.hbmColor):
+            if b:
+                g.DeleteObject(b)
+    if not (0 < w <= 256 and 0 < h <= 256):
+        return None
+
+    def render(bg):
+        dc = g.CreateCompatibleDC(None)
+        bi = BIH(40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        bits = vp()
+        bmp = g.CreateDIBSection(dc, ctypes.byref(bi), 0, ctypes.byref(bits), None, 0)
+        old = g.SelectObject(dc, bmp)
+        try:
+            ctypes.memset(bits, bg, w * h * 4)
+            u.DrawIconEx(dc, 0, 0, ci.hCursor, w, h, 0, None, 3)     # DI_NORMAL
+            return ctypes.string_at(bits, w * h * 4)
+        finally:
+            g.SelectObject(dc, old)
+            g.DeleteObject(bmp)
+            g.DeleteDC(dc)
+
+    blk, wht = render(0), render(255)
+    xor, mask = bytearray(), bytearray()
+    row = ((w + 31) // 32) * 4
+    for y in range(h - 1, -1, -1):                         # .cur 는 아래 줄부터
+        mrow = bytearray(row)
+        for x in range(w):
+            i = (y * w + x) * 4
+            a = 255 - min(255, max(0, (wht[i] - blk[i] + wht[i + 1] - blk[i + 1] + wht[i + 2] - blk[i + 2]) // 3))
+            if a:
+                xor += bytes((min(255, blk[i] * 255 // a), min(255, blk[i + 1] * 255 // a),
+                              min(255, blk[i + 2] * 255 // a), a))
+            else:
+                xor += b"\0\0\0\0"
+                mrow[x // 8] |= 0x80 >> (x % 8)
+        mask += mrow
+    img = struct.pack("<IiiHHIIiiII", 40, w, h * 2, 1, 32, 0, len(xor) + len(mask), 0, 0, 0, 0) + bytes(xor) + bytes(mask)
+    return struct.pack("<HHH", 0, 2, 1) + struct.pack("<BBBBHHII", w % 256, h % 256, 0, 0, hx, hy, len(img), 22) + img
+
+
+def file_pack(hdr, data=b""):
+    h = json.dumps(hdr, ensure_ascii=False).encode("utf-8")
+    return struct.pack(">I", len(h)) + h + data
+
+
+def file_unpack(body):
+    (n,) = struct.unpack(">I", body[:4])
+    return json.loads(body[4:4 + n].decode("utf-8")), body[4 + n:]
+
+
+def sys_cursor_restore():
+    """바둑판이 바꿔 둔 마우스 화살표를 윈도우 원래 설정으로 되돌린다."""
+    try:
+        import ctypes
+        ctypes.windll.user32.SystemParametersInfoW(0x57, 0, None, 0)   # SPI_SETCURSORS
+    except Exception:
+        pass
+
+
+def desktop_dir():
+    import ctypes
+    buf = ctypes.create_unicode_buffer(520)
+    try:
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf) == 0 and buf.value:   # 바탕 화면
+            return buf.value
+    except Exception:
+        pass
+    return os.path.join(os.path.expanduser("~"), "Desktop")
+
+
+def file_op(hdr, data=b""):
+    """파일 일 하나 (이 PC 에서) — 수신 PC 도, 바둑판의 '로컬 장치' 쪽도 같은 것을 쓴다.
+    list(폴더 목록) · walk(폴더 안 파일 전부) · get(읽기 한 토막) · put(쓰기 한 토막) · mkdir."""
+    op, path = hdr.get("op"), str(hdr.get("path") or "")
+    try:
+        if op == "list":
+            if path == "::drives":                         # 내 PC — 드라이브들
+                import string
+                items = [[d + ":\\", True, 0, 0] for d in string.ascii_uppercase if os.path.exists(d + ":\\")]
+                return {"path": path, "items": items}, b""
+            path = os.path.abspath(path or desktop_dir())
+            items = []
+            with os.scandir(path) as it:
+                for e in it:
+                    try:
+                        isd = e.is_dir()
+                        stt = e.stat()
+                        items.append([e.name, isd, 0 if isd else stt.st_size, int(stt.st_mtime)])
+                    except OSError:
+                        items.append([e.name, False, 0, 0])
+            return {"path": path, "items": items, "home": desktop_dir()}, b""
+        if op == "walk":
+            files = []
+            for root_, dirs, fs in os.walk(path):
+                for f in fs:
+                    fp = os.path.join(root_, f)
+                    try:
+                        files.append([os.path.relpath(fp, path), os.path.getsize(fp)])
+                    except OSError:
+                        pass
+                if len(files) > 50000:
+                    break
+            return {"files": files}, b""
+        if op == "get":
+            off, n = int(hdr.get("off") or 0), max(1, min(FILE_CHUNK, int(hdr.get("n") or FILE_CHUNK)))
+            with open(path, "rb") as fp:
+                fp.seek(off)
+                chunk = fp.read(n)
+            return {"size": os.path.getsize(path), "mtime": int(os.path.getmtime(path))}, chunk
+        if op == "put":                                    # 임시 파일에 다 쓴 뒤 마지막에 바꿔 넣는다 — 도중에 원본이 잘리지 않게
+            off, tmp = int(hdr.get("off") or 0), path + ".moonpart"
+            if off == 0:
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                fp = open(tmp, "wb")
+            else:
+                fp = open(tmp, "r+b")
+                fp.seek(off)
+            with fp:
+                fp.write(data)
+            if hdr.get("last"):
+                if hdr.get("mtime"):
+                    os.utime(tmp, (int(hdr["mtime"]), int(hdr["mtime"])))
+                os.replace(tmp, path)
+            return {"ok": 1}, b""
+        if op == "drop":                                   # 취소·실패 — 쓰다 만 임시 파일 지우기
+            try:
+                os.remove(path + ".moonpart")
+            except OSError:
+                pass
+            return {"ok": 1}, b""
+        if op == "mkdir":
+            os.makedirs(path, exist_ok=True)
+            return {"ok": 1}, b""
+        return {"err": "모르는 일: %s" % op}, b""
+    except Exception as e:
+        why = {FileNotFoundError: "파일이나 폴더가 없습니다", PermissionError: "권한이 없거나 다른 프로그램이 쓰고 있습니다",
+               FileExistsError: "같은 이름이 이미 있습니다", NotADirectoryError: "폴더가 아닙니다",
+               IsADirectoryError: "폴더라서 열 수 없습니다"}.get(type(e))
+        return {"err": "%s — %s" % (why or "못 했습니다 (%s)" % type(e).__name__, path)}, b""
+
+
+def agent_files(s, focus, slk, fq):
+    """파일 일은 따로 — 큰 파일을 읽고 쓰는 동안에도 마우스·키 조작이 밀리지 않게."""
+    import queue
+    while focus["alive"]:
+        try:
+            body = fq.get(timeout=2)
+        except queue.Empty:
+            continue
+        try:
+            hdr, data = file_unpack(body)
+            out, od = file_op(hdr, data)
+            out["rid"], out["v"] = hdr.get("rid"), hdr.get("v")
+            with slk:
+                send_msg(s, T_FILE, file_pack(out, od))
+        except OSError:
+            break
+        except Exception as e:
+            log("파일 일 실패", repr(e))
+
+
+def gpu_mem():
+    import ctypes
+    from ctypes import wintypes
+    """그래픽카드 메모리: 전용(진짜 그래픽 메모리) 사용 · 공유(넘쳐서 컴퓨터 램을 빌려 쓴 것) 사용 — MB, 어댑터 중 가장 큰 것."""
+    pdh = ctypes.WinDLL("pdh")
+    q = ctypes.c_void_p()
+    if pdh.PdhOpenQueryW(None, None, ctypes.byref(q)):
+        return None
+    try:
+        cs = {}
+        for k, path in (("ded", r"\GPU Adapter Memory(*)\Dedicated Usage"), ("shr", r"\GPU Adapter Memory(*)\Shared Usage")):
+            c = ctypes.c_void_p()
+            if pdh.PdhAddEnglishCounterW(q, path, None, ctypes.byref(c)) == 0:
+                cs[k] = c
+        if pdh.PdhCollectQueryData(q):
+            return None
+        out = {}
+        class FCV(ctypes.Structure):
+            _fields_ = [("CStatus", wintypes.DWORD), ("pad", wintypes.DWORD), ("largeValue", ctypes.c_longlong)]
+        class ITEM(ctypes.Structure):
+            _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", FCV)]
+        for k, c in cs.items():
+            size, cnt = wintypes.DWORD(0), wintypes.DWORD(0)
+            pdh.PdhGetFormattedCounterArrayW(c, 0x400, ctypes.byref(size), ctypes.byref(cnt), None)   # PDH_FMT_LARGE
+            buf = ctypes.create_string_buffer(size.value)
+            if pdh.PdhGetFormattedCounterArrayW(c, 0x400, ctypes.byref(size), ctypes.byref(cnt), buf):
+                continue
+            items = ctypes.cast(buf, ctypes.POINTER(ITEM))
+            out[k] = max((items[i].FmtValue.largeValue for i in range(cnt.value)), default=0) // (1 << 20)
+        return out
+    finally:
+        pdh.PdhCloseQuery(q)
+
+
+def gpu_proc_mem(n=6):
+    """프로그램별 그래픽 메모리 (전용+공유, MB) — 누가 그래픽 메모리를 먹는지."""
+    import ctypes, re
+    from ctypes import wintypes
+    pdh = ctypes.WinDLL("pdh")
+    q = ctypes.c_void_p()
+    if pdh.PdhOpenQueryW(None, None, ctypes.byref(q)):
+        return []
+    try:
+        cs = []
+        for path in (r"\GPU Process Memory(*)\Dedicated Usage", r"\GPU Process Memory(*)\Shared Usage"):
+            c = ctypes.c_void_p()
+            if pdh.PdhAddEnglishCounterW(q, path, None, ctypes.byref(c)) == 0:
+                cs.append(c)
+        if pdh.PdhCollectQueryData(q):
+            return []
+        class FCV(ctypes.Structure):
+            _fields_ = [("CStatus", wintypes.DWORD), ("pad", wintypes.DWORD), ("largeValue", ctypes.c_longlong)]
+        class ITEM(ctypes.Structure):
+            _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", FCV)]
+        per = {}
+        for c in cs:
+            size, cnt = wintypes.DWORD(0), wintypes.DWORD(0)
+            pdh.PdhGetFormattedCounterArrayW(c, 0x400, ctypes.byref(size), ctypes.byref(cnt), None)
+            buf = ctypes.create_string_buffer(size.value)
+            if pdh.PdhGetFormattedCounterArrayW(c, 0x400, ctypes.byref(size), ctypes.byref(cnt), buf):
+                continue
+            it = ctypes.cast(buf, ctypes.POINTER(ITEM))
+            for i in range(cnt.value):
+                mm = re.match(r"pid_(\d+)_", it[i].szName or "")
+                if mm:
+                    per[int(mm.group(1))] = per.get(int(mm.group(1)), 0) + it[i].FmtValue.largeValue
+        k = ctypes.windll.kernel32
+        k.OpenProcess.restype = ctypes.c_void_p
+        by = {}
+        for pid, v in per.items():
+            name = str(pid)
+            h = k.OpenProcess(0x1000, False, pid)
+            if h:
+                b, sz = ctypes.create_unicode_buffer(520), wintypes.DWORD(520)
+                if k.QueryFullProcessImageNameW(ctypes.c_void_p(h), 0, b, ctypes.byref(sz)):
+                    name = os.path.basename(b.value)
+                k.CloseHandle(ctypes.c_void_p(h))
+            a = by.setdefault(name, [0, 0])
+            a[0] += v; a[1] += 1
+        top = sorted(by.items(), key=lambda x: -x[1][0])[:n]
+        return ["%s%s %dMB" % (nm, "×%d" % c if c > 1 else "", v >> 20) for nm, (v, c) in top if v >> 20 >= 30]
+    finally:
+        pdh.PdhCloseQuery(q)
+
+
+def gpu_stats():
+    """그래픽카드 사용률·메모리·화면 압축 지연 (NVIDIA 만) — 고화질이 멈칫할 때 게임 PC 가 꽉 찼는지 보려고."""
+    import subprocess
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,"
+                            "encoder.stats.averageFps,encoder.stats.averageLatency", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=3, creationflags=0x08000000)
+        v = [x.strip() for x in r.stdout.splitlines()[0].split(",")]
+        return {"gpu": int(v[0]), "vram": int(v[1]), "vram_t": int(v[2]), "enc_fps": int(v[3]), "enc_us": int(v[4])}
+    except Exception:
+        return {}
+
+
+def top_procs(prev, n=4):
+    """CPU 를 많이 쓰는 프로그램 (이름별 합, 전체 CPU 대비 %) — 고화질이 멈칫할 때 게임 PC 에서 누가 CPU 를 먹는지."""
+    import ctypes, os
+    from ctypes import wintypes
+    k, ps = ctypes.windll.kernel32, ctypes.windll.psapi
+    arr = (wintypes.DWORD * 4096)()
+    got = wintypes.DWORD()
+    if not ps.EnumProcesses(arr, ctypes.sizeof(arr), ctypes.byref(got)):
+        return []
+    k.OpenProcess.restype = ctypes.c_void_p
+    now, cur, use = time.time(), {}, {}
+    old, old_t = prev.get("pt") or {}, prev.get("pt_t")
+    for pid in arr[:got.value // 4]:
+        h = k.OpenProcess(0x1000, False, pid)              # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            continue
+        try:
+            ft = [wintypes.FILETIME() for _ in range(4)]
+            if not k.GetProcessTimes(ctypes.c_void_p(h), *(ctypes.byref(f) for f in ft)):
+                continue
+            t = sum((f.dwHighDateTime << 32) | f.dwLowDateTime for f in ft[2:])
+            name = old.get(pid, (0, None))[1]
+            if not name:
+                buf, sz = ctypes.create_unicode_buffer(520), wintypes.DWORD(520)
+                k.QueryFullProcessImageNameW(ctypes.c_void_p(h), 0, buf, ctypes.byref(sz))
+                name = os.path.basename(buf.value) or str(pid)
+            cur[pid] = (t, name)
+            if pid in old and old_t:
+                use[name] = use.get(name, 0) + max(0, t - old[pid][0])
+        finally:
+            k.CloseHandle(ctypes.c_void_p(h))
+    prev["pt"], prev["pt_t"] = cur, now
+    if not old_t:
+        return []
+    whole = (now - old_t) * 1e7 * (os.cpu_count() or 1)   # 100ns 단위 · 모든 코어
+    top = sorted(use.items(), key=lambda x: -x[1])[:n]
+    return ["%s %d%%" % (nm, round(100 * v / whole)) for nm, v in top if whole > 0 and v / whole >= 0.01]
+
+
+def hw_names(prev):
+    """CPU·그래픽카드 이름과 그래픽 메모리 크기 (한 번만 읽음) — [메인 리스트] 용."""
+    if "hw" in prev:
+        return prev["hw"]
+    import re, winreg
+    hw = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as kk:
+            nm = winreg.QueryValueEx(kk, "ProcessorNameString")[0]
+        nm = re.sub(r"\(R\)|\(TM\)|\bCPU\b|@.*$|\d+(th|st|nd|rd) Gen|Processor|\d+-Core|Intel|AMD|Core", " ", nm)
+        hw["cpu_nm"] = " ".join(nm.split())
+    except Exception:
+        pass
+    try:                                                   # 켜지기만 하면 붙나 — 관리자로 도나 · 자동 로그인 (12-13)
+        import ctypes
+        hw["adm"] = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon") as kk:
+            hw["alog"] = str(winreg.QueryValueEx(kk, "AutoAdminLogon")[0]) == "1"
+    except Exception:
+        hw.setdefault("alog", False)
+    try:                                                   # 메인보드 (12-12 사용자 요청)
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\BIOS") as kk:
+            mk = winreg.QueryValueEx(kk, "BaseBoardManufacturer")[0].strip()
+            pr = winreg.QueryValueEx(kk, "BaseBoardProduct")[0].strip()
+        low = mk.lower()
+        mk = next((v for k, v in (("asus", "ASUS"), ("micro-star", "MSI"), ("msi", "MSI"), ("gigabyte", "GIGABYTE"),
+                                  ("asrock", "ASRock"), ("biostar", "BIOSTAR")) if k in low), mk.split(" ")[0])
+        hw["mb_nm"] = (mk + " " + pr).strip() if mk.lower() not in pr.lower() else pr
+    except Exception:
+        pass
+    live = set()                                           # 지금 꽂혀 화면에 붙은 카드만 (예전 카드 기록이 남아 있음)
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class DD(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("DeviceName", wintypes.WCHAR * 32), ("DeviceString", wintypes.WCHAR * 128),
+                        ("StateFlags", wintypes.DWORD), ("DeviceID", wintypes.WCHAR * 128), ("DeviceKey", wintypes.WCHAR * 128)]
+        for i in range(16):
+            dd = DD()
+            dd.cb = ctypes.sizeof(DD)
+            if not ctypes.windll.user32.EnumDisplayDevicesW(None, i, ctypes.byref(dd), 0):
+                break
+            if dd.StateFlags & 1:                          # DISPLAY_DEVICE_ATTACHED_TO_DESKTOP
+                live.add(dd.DeviceString.strip())
+    except Exception:
+        pass
+    try:
+        best = (0, "")
+        cls = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, cls) as root:
+            for i in range(32):
+                try:
+                    sub = winreg.EnumKey(root, i)
+                except OSError:
+                    break
+                try:
+                    with winreg.OpenKey(root, sub) as kk:
+                        desc = winreg.QueryValueEx(kk, "DriverDesc")[0]
+                        try:
+                            mem = int(winreg.QueryValueEx(kk, "HardwareInformation.qwMemorySize")[0])
+                        except OSError:
+                            v = winreg.QueryValueEx(kk, "HardwareInformation.MemorySize")[0]
+                            mem = int.from_bytes(v[:4], "little") if isinstance(v, bytes) else int(v)
+                    if (not live or desc.strip() in live) and mem > best[0]:
+                        best = (mem, desc)
+                except OSError:
+                    continue
+        if best[1]:
+            hw["gpu_nm"] = " ".join(re.sub(r"NVIDIA|GeForce|AMD|Radeon\(TM\)|\(R\)", " ", best[1]).split())
+            hw["g_tot"] = round(best[0] / 1024 ** 3)
+    except Exception:
+        pass
+    prev["hw"] = hw
+    return hw
+
+
+def gpu_pdh(prev):
+    """그래픽카드 사용률(작업 관리자와 같은 방식)·사용 중 메모리 — 윈도우 성능 카운터라 프로그램을 띄우지 않는다 (nvidia-smi 는 게임 멈칫 우려)."""
+    import ctypes
+    from ctypes import wintypes
+    pdh = ctypes.windll.pdh
+    q = prev.get("pdh")
+    if q is None:
+        qh, c1, c2 = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        if pdh.PdhOpenQueryW(None, None, ctypes.byref(qh)) != 0:
+            prev["pdh"] = False
+            return {}
+        if pdh.PdhAddEnglishCounterW(qh, r"\GPU Engine(*)\Utilization Percentage", None, ctypes.byref(c1)) != 0 or \
+                pdh.PdhAddEnglishCounterW(qh, r"\GPU Adapter Memory(*)\Dedicated Usage", None, ctypes.byref(c2)) != 0:
+            pdh.PdhCloseQuery(qh)
+            prev["pdh"] = False
+            return {}
+        pdh.PdhCollectQueryData(qh)                        # 사용률은 두 번 재야 나온다 — 첫 번은 바탕
+        prev["pdh"] = (qh, c1, c2)
+        return {}
+    if not q:
+        return {}
+    qh, c1, c2 = q
+    if pdh.PdhCollectQueryData(qh) != 0:
+        return {}
+
+    class VAL(ctypes.Structure):
+        _fields_ = [("CStatus", wintypes.DWORD), ("doubleValue", ctypes.c_double)]
+
+    class ITEM(ctypes.Structure):
+        _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", VAL)]
+
+    def items(c):
+        size, n = wintypes.DWORD(0), wintypes.DWORD(0)
+        pdh.PdhGetFormattedCounterArrayW(c, 0x00000200 | 0x00008000, ctypes.byref(size), ctypes.byref(n), None)   # DOUBLE | NOCAP100
+        if not size.value:
+            return []
+        buf = ctypes.create_string_buffer(size.value)
+        if pdh.PdhGetFormattedCounterArrayW(c, 0x00000200 | 0x00008000, ctypes.byref(size), ctypes.byref(n), buf) != 0:
+            return []
+        arr = ctypes.cast(buf, ctypes.POINTER(ITEM))
+        return [(arr[i].szName or "", arr[i].FmtValue.doubleValue) for i in range(n.value) if arr[i].FmtValue.CStatus in (0, 1)]
+
+    d = {}
+    by = {}
+    for nm, v in items(c1):                                # 엔진 종류별 합 → 가장 바쁜 종류 (작업 관리자 방식)
+        t = nm.rsplit("engtype_", 1)[-1]
+        by[t] = by.get(t, 0) + v
+    if by:
+        d["g_use"] = int(min(100, round(max(by.values()))))
+    mem = [v for _, v in items(c2)]
+    if mem:
+        d["g_mem"] = round(max(mem) / 1024 ** 3, 1)
+    return d
+
+
+def agent_stats(prev):
+    """[메인 리스트] 에 보일 이 PC 상태 — CPU·램·남은 용량·해상도·켜진 시간."""
+    import ctypes
+    from ctypes import wintypes
+    k, u = ctypes.windll.kernel32, ctypes.windll.user32
+    d = {}
+    try:
+        ft = [wintypes.FILETIME() for _ in range(3)]
+        k.GetSystemTimes(*(ctypes.byref(f) for f in ft))
+        idle, kern, user = ((f.dwHighDateTime << 32) | f.dwLowDateTime for f in ft)
+        if prev.get("cpu"):
+            i0, k0, u0 = prev["cpu"]
+            busy, total = (kern - k0) + (user - u0) - (idle - i0), (kern - k0) + (user - u0)
+            d["cpu"] = round(100 * busy / total) if total > 0 else 0
+        prev["cpu"] = (idle, kern, user)
+    except Exception:
+        pass
+    try:
+        class MS(ctypes.Structure):
+            _fields_ = [("len", wintypes.DWORD), ("load", wintypes.DWORD), ("total", ctypes.c_ulonglong),
+                        ("avail", ctypes.c_ulonglong), ("a", ctypes.c_ulonglong), ("b", ctypes.c_ulonglong),
+                        ("c", ctypes.c_ulonglong), ("e", ctypes.c_ulonglong), ("f", ctypes.c_ulonglong)]
+        m = MS()
+        m.len = ctypes.sizeof(MS)
+        k.GlobalMemoryStatusEx(ctypes.byref(m))
+        d["ram"], d["ram_gb"] = int(m.load), round(m.total / 1024 ** 3)
+    except Exception:
+        pass
+    try:                                                   # 고정 디스크 남은 용량 합
+        free, mask = 0, k.GetLogicalDrives()
+        for i in range(26):
+            root = "%s:\\" % chr(65 + i)
+            if mask >> i & 1 and k.GetDriveTypeW(root) == 3:
+                f = ctypes.c_ulonglong()
+                if k.GetDiskFreeSpaceExW(root, ctypes.byref(f), None, None):
+                    free += f.value
+        d["disk_gb"] = round(free / 1024 ** 3)
+    except Exception:
+        pass
+    try:
+        gdi = ctypes.windll.gdi32
+        u.GetDC.restype = ctypes.c_void_p                  # 64비트 핸들이 잘리지 않게
+        u.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        gdi.GetDeviceCaps.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        dc = u.GetDC(None)
+        res = [gdi.GetDeviceCaps(dc, 118), gdi.GetDeviceCaps(dc, 117)]   # 실제 화소 (DESKTOPHORZRES/VERTRES)
+        u.ReleaseDC(None, dc)
+        if res[0] > 0:
+            prev["res"] = res
+        d["res"] = prev.get("res") or res
+        sc = ctypes.c_int()
+        u.MonitorFromPoint.restype = ctypes.c_void_p
+        mon = u.MonitorFromPoint(wintypes.POINT(0, 0), 1)
+        if ctypes.windll.shcore.GetScaleFactorForMonitor(ctypes.c_void_p(mon), ctypes.byref(sc)) == 0:
+            prev["scale"] = sc.value
+    except Exception:
+        if prev.get("res"):                                # 한 번 못 읽어도 지난 값으로
+            d["res"] = prev["res"]
+    if prev.get("scale"):
+        d["scale"] = prev["scale"]
+    for fn in (hw_names, gpu_pdh):                         # CPU·그래픽카드 이름, 그래픽 사용률·메모리 (12-12 사용자 요청)
+        try:
+            d.update(fn(prev))
+        except Exception:
+            pass
+    try:
+        k.GetTickCount64.restype = ctypes.c_ulonglong
+        d["up"] = int(k.GetTickCount64() // 1000)
+    except Exception:
+        pass
+    return d
+
+
+SUN_QUIET = [""]                                           # Sunshine 알림 끄기 결과 (중계 기록에 남김)
+
+
+def sunshine_quiet():
+    """게임 PC 오른쪽 아래 Sunshine '연결됨' 알림을 끈다 — 고화질이 붙을 때마다 떠서 클릭을 가리고 끊겨 보인다.
+    Sunshine 설정 system_tray = disabled (트레이 아이콘·데스크톱 알림 끔). 설정 파일은 관리자만 고칠 수 있다."""
+    import re, ctypes, subprocess
+    conf = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Sunshine", "config", "sunshine.conf")
+    if not os.path.exists(conf):
+        return "Sunshine 없음"
+    # nvenc_vbv_increase: 기본은 '한 장 크기 = 평균(속도÷장수) 이하' 라 카드 까기·창 확대처럼 화면이 확 바뀌면
+    # 그 장을 뭉개 보낸다(흐렸다가 돌아옴). 100 = 한 장이 평균의 2배까지 — 그 순간만 조금 더 보낸다.
+    # fec_percentage: 기본 20 — 한 장 조각 중 20% 만큼 '메움 조각'. 인터넷에서 조각이 몇 개 빠지면 그 장을 못 살려
+    # 멈췄다가 흐린 새 장부터 다시 그린다 (12-12 실측: 3분에 6~7번, '19개 받음 < 22개 필요'). 50 = 빠져도 대부분 메운다.
+    # keybindings: Moonlight 는 한/영 키를 VK_CONVERT(0x1C)·오른쪽 Alt 를 VK_RMENU(0xA5) 로 보내서 게임 PC 한글 입력기가
+    # 못 알아듣는다 (12-13 사용자: Moonlight 로 한글이 안 쳐짐). 둘 다 VK_HANGUL(0x15)로, 한자 키 0x1D→VK_HANJA(0x19).
+    # 앞 세 쌍은 Sunshine 기본값(Shift·Ctrl·Alt → 왼쪽) — 이 설정을 쓰면 기본값을 덮으므로 같이 적는다.
+    want = {"system_tray": "disabled", "nvenc_vbv_increase": "100", "fec_percentage": "50",
+            "keybindings": "[0x10, 0xA0, 0x11, 0xA2, 0x12, 0xA4, 0xA5, 0x15, 0x1C, 0x15, 0x1D, 0x19]"}
+    with open(conf, encoding="utf-8-sig") as fp:
+        lines = fp.read().splitlines()
+    have = {m.group(1): m.group(2).strip() for m in (re.match(r"\s*(\w+)\s*=\s*(.*)$", x) for x in lines) if m}
+    if all(have.get(k) == v for k, v in want.items()):
+        return "꺼져 있음"
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        return "관리자 아님 - 못 끔"
+    lines = [x for x in lines if not re.match(r"\s*(%s)\s*=" % "|".join(want), x)] + ["%s = %s" % kv for kv in want.items()]
+    with open(conf, "w", encoding="utf-8", newline="\r\n") as fp:
+        fp.write("\n".join(lines) + "\n")
+    r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                        "Get-Service -Name '*Sunshine*' | Restart-Service -Force"],
+                       creationflags=0x08000000, timeout=90)
+    return "끔" if r.returncode == 0 else "끔(Sunshine 다시 켜기 실패 %d)" % r.returncode
+
+
+class ClickTap:
+    """[메인 복사] 가 켜져 있을 때만 — 내 마우스 왼쪽·오른쪽 누름/뗌을 받아 적는다 (막지 않고 그대로 흘려보냄)."""
+
+    def __init__(self):
+        import collections
+        self.q = collections.deque(maxlen=200)
+        self.tid, self.th = 0, None
+
+    def start(self):
+        if self.th and self.th.is_alive():
+            return
+        self.th = threading.Thread(target=self._loop, daemon=True)
+        self.th.start()
+
+    def stop(self):
+        import ctypes
+        if self.tid:
+            ctypes.windll.user32.PostThreadMessageW(self.tid, 0x0012, 0, 0)   # WM_QUIT
+        self.th = None
+
+    def _loop(self):
+        import ctypes
+        from ctypes import wintypes
+        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+        LRESULT = ctypes.c_ssize_t
+        HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+        class MS(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long), ("data", wintypes.DWORD),
+                        ("flags", wintypes.DWORD), ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
+        u.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+        u.CallNextHookEx.restype = LRESULT
+        u.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+        u.SetWindowsHookExW.restype = wintypes.HHOOK
+        k.GetModuleHandleW.restype = wintypes.HMODULE
+        pt = wintypes.POINT()
+
+        def proc(code, wp, lp):
+            try:
+                if code == 0 and wp in (0x201, 0x202, 0x204, 0x205):
+                    if not ctypes.cast(lp, ctypes.POINTER(MS)).contents.flags & 1:   # 프로그램이 만든 클릭은 빼고
+                        u.GetCursorPos(ctypes.byref(pt))   # 창 자리와 같은 좌표계 (화면 배율 차이 없게)
+                        self.q.append((wp, pt.x, pt.y))
+            except Exception:
+                pass
+            return u.CallNextHookEx(None, code, wp, lp)
+
+        cb = HOOKPROC(proc)
+        self.tid = k.GetCurrentThreadId()
+        h = u.SetWindowsHookExW(14, cb, k.GetModuleHandleW(None), 0)   # WH_MOUSE_LL
+        msg = wintypes.MSG()
+        try:
+            while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                u.TranslateMessage(ctypes.byref(msg))
+                u.DispatchMessageW(ctypes.byref(msg))
+        finally:
+            if h:
+                u.UnhookWindowsHookEx(h)
+            self.tid = 0
+
+
+def start_link(path, pyw, script, ico, aumid="MoonView.Board"):
+    """시작 메뉴 바로가기에 바둑판 창과 같은 이름표(AppUserModelID)를 단다 — 작업 표시줄에 고정하면
+    윈도우가 이 바로가기(MoonView 아이콘·이름)로 고정한다 (없으면 pythonw 의 파이썬 마크로 고정됨)."""
+    import ctypes, uuid
+    from ctypes import wintypes as wt
+    ole = ctypes.windll.ole32
+    ole.CoInitialize(None)
+
+    def guid(t):
+        return (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID(t).bytes_le)
+
+    def fn(obj, i, *at):
+        vt = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *at)(vt[i])
+
+    class PK(ctypes.Structure):
+        _fields_ = [("g", ctypes.c_ubyte * 16), ("pid", wt.DWORD)]
+
+    class PV(ctypes.Structure):
+        _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort),
+                    ("r3", ctypes.c_ushort), ("p", ctypes.c_wchar_p), ("pad", ctypes.c_void_p)]
+    clsid, i_link = guid("00021401-0000-0000-C000-000000000046"), guid("000214F9-0000-0000-C000-000000000046")
+    i_ps, i_pf = guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), guid("0000010b-0000-0000-C000-000000000046")
+    lk = ctypes.c_void_p()
+    hr = ole.CoCreateInstance(ctypes.byref(clsid), None, 1, ctypes.byref(i_link), ctypes.byref(lk))
+    if hr:
+        raise OSError("CoCreateInstance %x" % (hr & 0xFFFFFFFF))
+    ps, pf = ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        fn(lk, 20, wt.LPCWSTR)(lk, pyw)                                    # SetPath
+        fn(lk, 11, wt.LPCWSTR)(lk, '"%s" view' % script)                   # SetArguments
+        fn(lk, 9, wt.LPCWSTR)(lk, os.path.dirname(script))                 # SetWorkingDirectory
+        if os.path.exists(ico):
+            fn(lk, 17, wt.LPCWSTR, ctypes.c_int)(lk, ico, 0)               # SetIconLocation
+        fn(lk, 7, wt.LPCWSTR)(lk, "MoonView 바둑판")                        # SetDescription
+        qi = fn(lk, 0, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
+        if qi(lk, ctypes.addressof(i_ps), ctypes.byref(ps)):
+            raise OSError("IPropertyStore")
+        k = PK()
+        ctypes.memmove(k.g, uuid.UUID("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3").bytes_le, 16)
+        k.pid = 5                                                          # System.AppUserModel.ID
+        v = PV()
+        v.vt, v.p = 31, aumid
+        fn(ps, 6, ctypes.POINTER(PK), ctypes.POINTER(PV))(ps, ctypes.byref(k), ctypes.byref(v))
+        fn(ps, 7)(ps)                                                      # Commit
+        if qi(lk, ctypes.addressof(i_pf), ctypes.byref(pf)):
+            raise OSError("IPersistFile")
+        hr = fn(pf, 6, wt.LPCWSTR, wt.BOOL)(pf, path, True)                # Save
+        if hr:
+            raise OSError("Save %x" % (hr & 0xFFFFFFFF))
+    finally:
+        for o in (pf, ps, lk):
+            if o.value:
+                fn(o, 2)(o)
+
+
+def tailscale_pace(cfg):
+    """게임 PC 가 화면 조각을 한꺼번에 쏘지 못하게 Tailscale(tailscaled) 보내기 속도에 상한 — 윈도우 QoS.
+    Sunshine 은 한 장을 순간 수백 Mb 로 쏴서 게임 PC 쪽 회선이 넘쳐 조각이 빠진다(멈춤·흐림). 리모트티는 TCP 라 고르게 보냄.
+    12-12 이 PC 실측: 상한 없으면 3MB 가 0.1초에 몰려 나가고, 상한을 걸면 다시 켜지 않아도 바로 고르게 펴져 다 나감.
+    ActiveStore = 재부팅하면 사라짐 (수신이 켤 때마다 다시 넣는다). 0 이면 뺀다. 중계 PC(집)는 회사 바둑판에 큰 사진을 보내므로 뺀다."""
+    import subprocess
+    rate = int(cfg.get("ts_pace_bps", 0) or 0)                # 12-12 20시 시험 결과 렉이 심해져 기본 끔 (0 = 정책 지움)
+    if cfg.get("hub") and cfg.get("hub") == tailscale_ip():
+        rate = 0
+    ps = ("$p = Get-NetQosPolicy -Name MoonViewPace -PolicyStore ActiveStore -ErrorAction SilentlyContinue; "
+          "if ($p -and [int64]$p.ThrottleRateAction -eq %d) { 'same' } else { "
+          "if ($p) { Remove-NetQosPolicy -Name MoonViewPace -PolicyStore ActiveStore -Confirm:$false }; "
+          "if (%d -gt 0) { New-NetQosPolicy -Name MoonViewPace -AppPathNameMatchCondition tailscaled.exe "
+          "-ThrottleRateActionBitsPerSecond %d -PolicyStore ActiveStore | Out-Null; 'set' } else { 'off' } }") % (rate, rate, rate)
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                       creationflags=0x08000000, timeout=60)
+    out = (r.stdout or "").strip().splitlines()[-1:] or [(r.stderr or "").strip()[:80]]
+    return {"same": "그대로", "set": "넣음", "off": "없음"}.get(out[0], out[0]) + (" %dMb" % (rate // 1000000) if rate else "")
+
+
+def sunshine_boost():
+    """Sunshine(송출)를 '높음' 우선순위로 — 게임 PC CPU 가 90~99% 일 때 화면 찍기·압축이 차례를 못 받아
+    고화질이 흐렸다 멈칫한다 (12-11 실측). 서비스가 다시 켜지면 낮아지므로 주기적으로 다시 확인한다."""
+    import ctypes
+    from ctypes import wintypes
+    k, a = ctypes.WinDLL("kernel32"), ctypes.WinDLL("advapi32")
+    k.OpenProcess.restype, k.GetCurrentProcess.restype = ctypes.c_void_p, ctypes.c_void_p
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.SetPriorityClass.argtypes, k.GetPriorityClass.argtypes = [ctypes.c_void_p, wintypes.DWORD], [ctypes.c_void_p]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    try:                                                   # 서비스(SYSTEM) 프로그램을 건드리려면 디버그 권한을 켠다
+        class LUID(ctypes.Structure):
+            _fields_ = [("lo", wintypes.DWORD), ("hi", wintypes.LONG)]
+
+        class TP(ctypes.Structure):
+            _fields_ = [("n", wintypes.DWORD), ("luid", LUID), ("attr", wintypes.DWORD)]
+        a.OpenProcessToken.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+        a.AdjustTokenPrivileges.argtypes = [ctypes.c_void_p, wintypes.BOOL, ctypes.POINTER(TP), wintypes.DWORD,
+                                            ctypes.c_void_p, ctypes.c_void_p]
+        tok, tp = ctypes.c_void_p(), TP(1, LUID(), 2)
+        if a.OpenProcessToken(k.GetCurrentProcess(), 0x28, ctypes.byref(tok)) and \
+                a.LookupPrivilegeValueW(None, "SeDebugPrivilege", ctypes.byref(tp.luid)):
+            a.AdjustTokenPrivileges(tok, False, ctypes.byref(tp), 0, None, None)
+            k.CloseHandle(tok)
+    except Exception:
+        pass
+    arr, got = (wintypes.DWORD * 4096)(), wintypes.DWORD()
+    ctypes.WinDLL("psapi").EnumProcesses(arr, ctypes.sizeof(arr), ctypes.byref(got))
+    res = []
+    for pid in arr[:got.value // 4]:
+        if pid and MoonKeys.proc_name(pid) == "sunshine.exe":
+            h = k.OpenProcess(0x0200 | 0x1000, False, pid)  # SET_INFORMATION | QUERY_LIMITED
+            if not h:
+                res.append("못 엶")
+                continue
+            if k.GetPriorityClass(h) == 0x80:
+                res.append("높음")
+            else:
+                res.append("높임" if k.SetPriorityClass(h, 0x80) else "실패")
+            k.CloseHandle(h)
+    return ",".join(res) or "Sunshine 안 돎"
+
+
+SUN_BOOST = [""]
+PRIO_PATH = os.path.join(HERE, "moonview_prio.json")      # 우선순위를 바꿔 둔 프로그램 — 수신이 갑자기 꺼져도 다음에 켤 때 되돌린다
+
+
+def set_prio(pid, cls):
+    """CPU 우선순위 + 그래픽카드 일 순서를 같이 (뒤 클라가 그래픽카드를 꽉 써도 만지는 클라가 먼저 그려지게)."""
+    import ctypes
+    k = ctypes.windll.kernel32
+    k.OpenProcess.restype = ctypes.c_void_p
+    h = k.OpenProcess(0x0200 | 0x0400, False, pid)        # PROCESS_SET_INFORMATION · QUERY_INFORMATION (LIMITED 면 그래픽카드 일 순서가 거부됨 — 12-12 실측)
+    if not h:
+        return False
+    try:
+        try:                                               # D3DKMT: 0 가장 낮음 · 1 아래 · 2 보통 · 3 위
+            ctypes.windll.gdi32.D3DKMTSetProcessSchedulingPriorityClass(ctypes.c_void_p(h), {0x40: 0, 0x4000: 1, 0x8000: 3}.get(cls, 2))
+        except Exception:
+            pass
+        return bool(k.SetPriorityClass(ctypes.c_void_p(h), cls))
+    finally:
+        k.CloseHandle(ctypes.c_void_p(h))
+
+
+def proc_names():
+    """{pid: 실행 파일 이름}"""
+    import ctypes
+    from ctypes import wintypes
+    k, ps = ctypes.windll.kernel32, ctypes.windll.psapi
+    arr, got = (wintypes.DWORD * 4096)(), wintypes.DWORD()
+    out = {}
+    if not ps.EnumProcesses(arr, ctypes.sizeof(arr), ctypes.byref(got)):
+        return out
+    k.OpenProcess.restype = ctypes.c_void_p
+    for pid in arr[:got.value // 4]:
+        h = k.OpenProcess(0x1000, False, pid)
+        if h:
+            buf, sz = ctypes.create_unicode_buffer(520), wintypes.DWORD(520)
+            if k.QueryFullProcessImageNameW(ctypes.c_void_p(h), 0, buf, ctypes.byref(sz)):
+                out[pid] = os.path.basename(buf.value).lower()
+            k.CloseHandle(ctypes.c_void_p(h))
+    return out
+
+
+def game_prio(gp, on, local=False):
+    """고화질로 보는 동안 — 이 PC 에서 지금 앞에 있는 게임 클라를 먼저 돌리고, 같은 게임의 뒤 클라들은 양보시킨다.
+    (12-12 실측: no17 CPU 94~97% 중 리니지가 60~71% — 클라끼리 나눠 먹어 만지는 클라가 1초에 5장까지 떨어짐.)
+    뒤 클라는 CPU 가 남으면 그대로 돌고, 모자랄 때만 기다린다. 보기를 끝내면 모두 원래(보통)로."""
+    import ctypes
+    from ctypes import wintypes
+    ch = gp.setdefault("changed", set())
+    if not on:
+        if ch:
+            for pid in ch:
+                set_prio(pid, 0x20)                        # NORMAL
+            ch.clear()
+            try:
+                os.remove(PRIO_PATH)
+            except Exception:
+                pass
+        gp.pop("fg", None)
+        return
+    u = ctypes.windll.user32
+    p = wintypes.DWORD()
+    u.GetWindowThreadProcessId(u.GetForegroundWindow(), ctypes.byref(p))
+    now = time.time()
+    if p.value == gp.get("fg") and now - gp.get("t", 0) < 10:   # 앞 창이 그대로면 10초에 한 번만 (새로 켠 클라도 잡게)
+        return
+    gp["fg"], gp["t"] = p.value, now
+    names = proc_names()
+    nm = names.get(p.value)
+    same = [pid for pid, n in names.items() if n == nm] if nm and nm not in ("explorer.exe", "pythonw.exe", "python.exe") else []
+    if local and (nm or "").lower() != "lineagem.exe":   # 집 PC: 리니지 창을 만지고 있지 않음(퍼플 테두리 단추·바둑판·다른 프로그램) — 모두 원래(보통)대로
+        game_prio(gp, False)
+        return
+    if len(same) >= 2:
+        gp["game"] = nm                                    # 여러 클라 게임 이름을 기억
+    else:                                                  # 앞 창이 게임 클라가 아님 (바탕화면·다른 프로그램) — 그래도 게임 클라는 모두 양보시킨다
+        nm = (gp.get("game") or "lineagem.exe").lower()    # (12-12 no9 실측: 클라 16개가 그래픽카드를 꽉 써서 화면 찍기가 1초 1~20장) · 이름은 소문자로 온다
+        same = [pid for pid, n in names.items() if n.lower() == nm]
+        if len(same) < 2:
+            game_prio(gp, False)
+            return
+    for pid in same:
+        if set_prio(pid, 0x8000 if pid == p.value else 0x40):     # ABOVE_NORMAL / IDLE (가장 낮음 — 12-12 사용자 승인: 뒤 클라는 PC 가 바쁠 때만 기다림)
+            ch.add(pid)
+    for pid in list(ch - set(same)):
+        set_prio(pid, 0x20)
+        ch.discard(pid)
+    try:
+        with open(PRIO_PATH, "w") as fp:
+            json.dump(sorted(ch), fp)
+    except Exception:
+        pass
+
+
+def agent_one():
+    """수신은 한 PC 에 하나만 — 로그온 작업과 시작 프로그램(Run) 둘 다 켜도 겹치지 않게. 업데이트로 다시 켜질 땐 앞 것이 끝나길 8초까지 기다린다."""
+    import ctypes
+    k = ctypes.windll.kernel32
+    k.CreateMutexW.restype = ctypes.c_void_p
+    h = k.CreateMutexW(None, True, "Local\\MoonViewSysAgent" if is_system() else "Local\\MoonViewAgent")
+    if h and k.GetLastError() == 183:                      # 이미 있음
+        r = k.WaitForSingleObject(ctypes.c_void_p(h), 8000)
+        if r not in (0, 0x80):                             # 0 = 받음, 0x80 = 앞 것이 끝나며 놓음
+            return False
+    AGENT_MUTEX.append(h)
+    return True
+
+
+AGENT_MUTEX = []
+
+
+def is_system():
+    """지킴이가 로그인 화면용으로 띄운 수신(SYSTEM 계정)인지."""
+    import ctypes
+    b, n = ctypes.create_unicode_buffer(80), ctypes.c_ulong(80)
+    return bool(ctypes.windll.advapi32.GetUserNameW(b, ctypes.byref(n))) and b.value.upper() == "SYSTEM"
+
+
+def mutex_there(name):
+    import ctypes
+    k = ctypes.windll.kernel32
+    k.OpenMutexW.restype = ctypes.c_void_p
+    h = k.OpenMutexW(0x00100000, False, name)
+    if h:
+        k.CloseHandle(ctypes.c_void_p(h))
+    return bool(h)
+
+
+def wts_user(sid):
+    """그 세션에 로그인한 사용자 이름 — 로그인 화면이면 빈 문자열."""
+    import ctypes
+    w = ctypes.windll.wtsapi32
+    p, n = ctypes.c_void_p(), ctypes.c_ulong()
+    if not w.WTSQuerySessionInformationW(None, sid, 5, ctypes.byref(p), ctypes.byref(n)):
+        return ""
+    try:
+        return ctypes.wstring_at(p.value) if p.value else ""
+    finally:
+        w.WTSFreeMemory(p)
+
+
+GUARD_TAG = "MoonView guard 1"
+
+
+def guard_install():
+    """'켜져 있고 인터넷만 되면 들어오게' (12-13) — 윈도우 켜질 때 SYSTEM 으로 도는 지킴이 작업을 한 번 등록하고 바로 켠다.
+    리모트티처럼 로그인 화면(재부팅 뒤 자동 로그인 꺼짐 — 22대 전부)에서도 붙는다. 관리자로 도는 수신만 할 수 있다."""
+    import ctypes, subprocess, base64
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        return
+    try:
+        q = subprocess.run(["schtasks", "/Query", "/TN", "MoonViewGuard", "/XML"], capture_output=True, creationflags=0x08000000, timeout=20)
+        if q.returncode == 0 and GUARD_TAG.encode() in q.stdout.replace(b"\x00", b""):
+            return
+        pyw = sys.executable.replace("python.exe", "pythonw.exe")
+        ps = ("$a = New-ScheduledTaskAction -Execute '%s' -Argument '\"%s\" guard' -WorkingDirectory '%s'; "
+              "$t = New-ScheduledTaskTrigger -AtStartup; "
+              "$p = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest; "
+              "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0 "
+              "-MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable; "
+              "Register-ScheduledTask -TaskName 'MoonViewGuard' -Description '%s' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null; "
+              "Start-ScheduledTask -TaskName 'MoonViewGuard'"
+              ) % (pyw.replace("'", "''"), os.path.abspath(__file__).replace("'", "''"), HERE.replace("'", "''"), GUARD_TAG)
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+                            base64.b64encode(ps.encode("utf-16-le")).decode()], capture_output=True, creationflags=0x08000000, timeout=60)
+        log("지킴이 등록", "됨" if r.returncode == 0 else "안 됨 " + r.stderr.decode("cp949", "replace")[:160])
+    except Exception as e:
+        log("지킴이 등록 오류", repr(e)[:160])
+
+
+def guard_spawn(sid, extra):
+    """SYSTEM 권한 그대로 그 세션의 로그인 화면(winsta0\\winlogon)에 수신을 띄운다 — 리모트티·Sunshine 과 같은 방식."""
+    import ctypes
+    from ctypes import wintypes as W
+    a, k = ctypes.windll.advapi32, ctypes.windll.kernel32
+    k.GetCurrentProcess.restype = W.HANDLE
+    a.OpenProcessToken.argtypes = [W.HANDLE, W.DWORD, ctypes.POINTER(W.HANDLE)]
+    a.DuplicateTokenEx.argtypes = [W.HANDLE, W.DWORD, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(W.HANDLE)]
+    a.SetTokenInformation.argtypes = [W.HANDLE, ctypes.c_int, ctypes.c_void_p, W.DWORD]
+
+    class SI(ctypes.Structure):
+        _fields_ = [("cb", W.DWORD), ("lpReserved", W.LPWSTR), ("lpDesktop", W.LPWSTR), ("lpTitle", W.LPWSTR)] + \
+                   [(x, W.DWORD) for x in ("dwX", "dwY", "dwXSize", "dwYSize", "dwXCountChars", "dwYCountChars", "dwFillAttribute", "dwFlags")] + \
+                   [("wShowWindow", W.WORD), ("cbReserved2", W.WORD), ("lpReserved2", ctypes.c_void_p),
+                    ("hStdInput", W.HANDLE), ("hStdOutput", W.HANDLE), ("hStdError", W.HANDLE)]
+
+    class PI(ctypes.Structure):
+        _fields_ = [("hProcess", W.HANDLE), ("hThread", W.HANDLE), ("dwProcessId", W.DWORD), ("dwThreadId", W.DWORD)]
+    a.CreateProcessAsUserW.argtypes = [W.HANDLE, W.LPCWSTR, W.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, W.BOOL, W.DWORD,
+                                       ctypes.c_void_p, W.LPCWSTR, ctypes.POINTER(SI), ctypes.POINTER(PI)]
+    tok, dup = W.HANDLE(), W.HANDLE()
+    if not a.OpenProcessToken(k.GetCurrentProcess(), 0xF01FF, ctypes.byref(tok)):
+        return "토큰 열기 실패 %d" % k.GetLastError()
+    try:
+        if not a.DuplicateTokenEx(tok, 0x02000000, None, 2, 1, ctypes.byref(dup)):
+            return "토큰 복사 실패 %d" % k.GetLastError()
+        sv = W.DWORD(sid)
+        if not a.SetTokenInformation(dup, 12, ctypes.byref(sv), 4):
+            return "세션 지정 실패 %d" % k.GetLastError()
+        si, pi = SI(), PI()
+        si.cb, si.lpDesktop = ctypes.sizeof(SI), "winsta0\\winlogon"
+        pyw = sys.executable.replace("python.exe", "pythonw.exe")
+        cmd = ctypes.create_unicode_buffer('"%s" "%s" agent %s' % (pyw, os.path.abspath(__file__), " ".join(extra)))
+        if not a.CreateProcessAsUserW(dup, None, cmd, None, None, False, 0x08000000, None, HERE, ctypes.byref(si), ctypes.byref(pi)):
+            return "띄우기 실패 %d" % k.GetLastError()
+        k.CloseHandle(pi.hThread)
+        k.CloseHandle(pi.hProcess)
+        return "pid %d" % pi.dwProcessId
+    finally:
+        k.CloseHandle(tok)
+        if dup:
+            k.CloseHandle(dup)
+
+
+def run_guard(cfg, extra):
+    """SYSTEM 지킴이: 화면 앞 세션이 로그인 화면(로그인한 사람 없음)인데 로그인 화면용 수신이 없으면 띄운다.
+    로그인하면 그 수신은 스스로 끝나고, 평소 수신(로그온 작업)이 이어받는다. moonview.py 가 바뀌면 새 코드로 다시 켠다."""
+    import ctypes, subprocess
+    k = ctypes.windll.kernel32
+    k.CreateMutexW.restype = ctypes.c_void_p
+    h = k.CreateMutexW(None, True, "Global\\MoonViewGuard")
+    if h and k.GetLastError() == 183 and k.WaitForSingleObject(ctypes.c_void_p(h), 8000) not in (0, 0x80):
+        return
+    log("지킴이 시작", VERSION, "SYSTEM" if is_system() else "(SYSTEM 아님)")
+    ts = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Tailscale", "tailscale.exe")
+    try:                                                   # Tailscale 이 로그인 전에도 붙어 있게 (설치 때 켜지만 한 번 더 확인)
+        out = (subprocess.run([ts, "debug", "prefs"], capture_output=True, creationflags=0x08000000, timeout=20).stdout or b"").decode("utf-8", "replace")
+        if '"ForceDaemon": false' in out:
+            r = subprocess.run([ts, "set", "--unattended=true"], capture_output=True, creationflags=0x08000000, timeout=30)
+            log("Tailscale 로그인 전 연결 켬", "됨" if r.returncode == 0 else (r.stderr or b"").decode("utf-8", "replace")[:120])
+        else:
+            log("Tailscale 로그인 전 연결", "켜져 있음" if '"ForceDaemon": true' in out else "모름")
+    except Exception as e:
+        log("Tailscale 확인 오류", repr(e)[:120])
+    me = os.path.abspath(__file__)
+    mt = os.path.getmtime(me)
+    last = 0.0
+    while True:
+        time.sleep(3)
+        try:
+            if os.path.getmtime(me) != mt:                 # 업데이트됨 — 새 코드로
+                time.sleep(3)
+                log("moonview.py 가 바뀜 — 지킴이 다시 켬")
+                subprocess.Popen([sys.executable, me, "guard"] + list(extra), cwd=HERE,
+                                 creationflags=0x00000008 | 0x00000200, close_fds=True)
+                os._exit(0)
+            sid = k.WTSGetActiveConsoleSessionId()
+            if sid in (0, 0xFFFFFFFF) or wts_user(sid):
+                continue
+            if mutex_there("Session\\%d\\MoonViewSysAgent" % sid) or time.time() - last < 15:
+                continue
+            last = time.time()
+            log("로그인 화면 — 수신 띄움", "세션 %d" % sid, guard_spawn(sid, extra))
+        except Exception as e:
+            log("지킴이 오류", repr(e)[:160])
+
+
+def sys_agent_watch():
+    """로그인 화면용 수신: 누가 로그인해 평소 수신이 켜지면(또는 로그인 2분 지나면) 끝낸다."""
+    import ctypes
+    k = ctypes.windll.kernel32
+    sid = ctypes.c_ulong()
+    k.ProcessIdToSessionId(k.GetCurrentProcessId(), ctypes.byref(sid))
+    seen = 0.0
+    while True:
+        time.sleep(3)
+        if mutex_there("Local\\MoonViewAgent"):
+            log("평소 수신이 켜짐 — 로그인 화면용 수신 끝")
+            os._exit(0)
+        if wts_user(sid.value):
+            seen = seen or time.time()
+            if time.time() - seen > 120:
+                log("로그인 뒤 2분 — 로그인 화면용 수신 끝")
+                os._exit(0)
+        else:
+            seen = 0.0
+
+
+def nv_frl(want, exe="lineagem.exe"):
+    """NVIDIA 드라이버 프로필로 리니지 '최대 프레임 속도' 걸기 (want=0 이면 지움). 절전 풀면 CPU 100% 라서 (12-13 no10 시험)."""
+    import ctypes
+    US, FRL = 4096, 0x10835002                             # NvAPI_UnicodeString = NvU16[2048], FRL_FPS_ID
+    nv = ctypes.WinDLL("nvapi64.dll")
+    qi = nv.nvapi_QueryInterface
+    qi.restype, qi.argtypes = ctypes.c_void_p, [ctypes.c_uint]
+    P, B = ctypes.c_void_p, ctypes.c_char_p
+
+    def fn(i, *a):
+        return ctypes.WINFUNCTYPE(ctypes.c_int, *a)(qi(i))
+
+    def us(t):
+        b = t.encode("utf-16-le")
+        return b + b"\0" * (US - len(b))
+
+    def u32(v):
+        return int(v).to_bytes(4, "little")
+    SSZ, ASZ, PSZ = 4 + US + 20 + 8200, 8 + US * 5 + 4, 4 + US + 16   # NVDRS_SETTING_V1 · APPLICATION_V4 · PROFILE_V1
+    if fn(0x0150e828)():
+        raise OSError("NvAPI 없음")
+    h = P()
+    fn(0x0694d52e, ctypes.POINTER(P))(ctypes.byref(h))
+    try:
+        if fn(0x375dbd6b, P)(h):
+            raise OSError("설정 읽기 실패")
+        prof = P()
+        app = ctypes.create_string_buffer(u32(ASZ | 4 << 16) + b"\0" * (ASZ - 4), ASZ)
+        if fn(0xeee566b2, P, B, ctypes.POINTER(P), B)(h, us(exe), ctypes.byref(prof), app):
+            if not want:
+                return "프로필 없음"
+            pn = us("MoonView LineageM")
+            if fn(0x7e4a9a0b, P, B, ctypes.POINTER(P))(h, pn, ctypes.byref(prof)):
+                r = fn(0xcc176068, P, B, ctypes.POINTER(P))(h, ctypes.create_string_buffer(u32(PSZ | 1 << 16) + pn + b"\0" * 16, PSZ), ctypes.byref(prof))
+                if r:
+                    raise OSError("프로필 만들기 %d" % r)
+            r = fn(0x4347a9de, P, P, B)(h, prof, ctypes.create_string_buffer(u32(ASZ | 4 << 16) + u32(0) + us(exe) + us("LineageM") + b"\0" * (ASZ - 8 - US * 2), ASZ))
+            if r:
+                raise OSError("프로그램 붙이기 %d" % r)
+        if want:
+            r = fn(0x577dd202, P, P, B)(h, prof, ctypes.create_string_buffer(u32(SSZ | 1 << 16) + b"\0" * US + u32(FRL) + b"\0" * 16 + b"\0" * 4100 + u32(want) + b"\0" * 4096, SSZ))
+        else:
+            r = fn(0xe4a26362, P, P, ctypes.c_uint)(h, prof, FRL)
+            r = 0 if r == -160 else r
+        if r or fn(0xfcbc7e14, P)(h):
+            raise OSError("설정 저장 실패 %d" % r)
+        return "1초 %d장" % want if want else "제한 지움"
+    finally:
+        fn(0xdad9cff8, P)(h)
+
+
+def amd_frl(want):
+    """AMD 그래픽카드(ADLX) — 카드 전체의 최대 프레임(FRTC, 안 되면 Radeon Chill). want<0 읽기만, 0 끄기, N 이면 1초 N장.
+    AMD 는 프로그램별 설정이 없어 카드 전체에 건다 (게임 PC 는 리니지만 돈다). 잘못되면 죽을 수 있어 따로 띄운 프로세스에서만 부른다."""
+    import ctypes
+    from ctypes import c_void_p as P, c_int, c_uint, c_ubyte, POINTER, byref
+    dll = ctypes.CDLL("amdadlx64.dll")
+    qv, init, term = dll.ADLXQueryFullVersion, dll.ADLXInitialize, dll.ADLXTerminate
+    qv.argtypes, init.argtypes = [POINTER(ctypes.c_uint64)], [ctypes.c_uint64, POINTER(P)]
+    ver = ctypes.c_uint64()
+    if qv(byref(ver)):
+        raise OSError("ADLX 버전 못 읽음")
+    sysp = P()
+    r = init(ver.value, byref(sysp))
+    if r:
+        raise OSError("ADLX 시작 %d" % r)
+
+    def call(o, i, *a, at=(), rt=c_int):
+        vt = ctypes.cast(o, POINTER(POINTER(P)))[0]
+        return ctypes.WINFUNCTYPE(rt, P, *at)(vt[i])(o, *a)
+
+    class RNG(ctypes.Structure):
+        _fields_ = [("lo", c_int), ("hi", c_int), ("step", c_int)]
+    out, rel = [], []
+    try:
+        gl, s3 = P(), P()
+        if call(sysp, 1, byref(gl), at=[POINTER(P)]) or call(sysp, 7, byref(s3), at=[POINTER(P)]):
+            raise OSError("ADLX 카드 목록 못 읽음")
+        rel += [gl, s3]
+        for gi in range(call(gl, 3, rt=c_uint)):
+            g = P()
+            if call(gl, 11, gi, byref(g), at=[c_uint, POINTER(P)]):
+                continue
+            rel.append(g)
+            f, c = P(), P()
+            call(s3, 9, g, byref(f), at=[P, POINTER(P)])
+            call(s3, 4, g, byref(c), at=[P, POINTER(P)])
+            rel += [x for x in (f, c) if x.value]
+            sup, en, v, rg = c_ubyte(), c_ubyte(), c_int(), RNG()
+            fs = f.value and not call(f, 3, byref(sup), at=[POINTER(c_ubyte)]) and sup.value
+            if fs:
+                call(f, 4, byref(en), at=[POINTER(c_ubyte)]); call(f, 5, byref(rg), at=[POINTER(RNG)]); call(f, 6, byref(v), at=[POINTER(c_int)])
+                out.append("FRTC 켜짐%d %d장 (%d~%d)" % (en.value, v.value, rg.lo, rg.hi))
+                if want == 0:
+                    call(f, 7, 0, at=[c_ubyte])
+                elif want > 0:
+                    r2 = call(f, 7, 1, at=[c_ubyte]); r1 = call(f, 8, max(rg.lo, min(rg.hi, want)), at=[c_int])   # 꺼져 있으면 장 수가 안 바뀐다 (no4: 3=실패) — 켜고 나서
+                    out.append("→ FRTC %d장 (%d,%d)" % (max(rg.lo, min(rg.hi, want)), r1, r2))
+                    continue
+            else:
+                out.append("FRTC 안 됨")
+            sup = c_ubyte()
+            if c.value and not call(c, 3, byref(sup), at=[POINTER(c_ubyte)]) and sup.value:
+                lo, hi = c_int(), c_int()
+                call(c, 4, byref(en), at=[POINTER(c_ubyte)]); call(c, 5, byref(rg), at=[POINTER(RNG)])
+                call(c, 6, byref(lo), at=[POINTER(c_int)]); call(c, 7, byref(hi), at=[POINTER(c_int)])
+                out.append("Chill 켜짐%d %d~%d장 (%d~%d)" % (en.value, lo.value, hi.value, rg.lo, rg.hi))
+                if want == 0 and en.value and hi.value <= 60:
+                    call(c, 8, 0, at=[c_ubyte])
+                elif want > 0 and not fs:
+                    w = max(rg.lo, min(rg.hi, want))
+                    r1 = call(c, 10, w, at=[c_int]); r2 = call(c, 9, w, at=[c_int]); r3 = call(c, 8, 1, at=[c_ubyte])
+                    out.append("→ Chill %d장 (%d,%d,%d)" % (w, r1, r2, r3))
+            else:
+                out.append("Chill 안 됨")
+    finally:
+        for x in reversed(rel):
+            try:
+                call(x, 1, rt=ctypes.c_long)
+            except Exception:
+                pass
+        term()
+    return " · ".join(out) or "AMD 카드 없음"
+
+
+def amd_frl_proc(want):
+    """amd_frl 을 따로 띄운 python 으로 — ADLX 가 잘못돼 죽어도 수신은 안 죽게."""
+    import subprocess
+    exe = os.path.join(os.path.dirname(sys.executable), "python.exe")
+    r = subprocess.run([exe if os.path.exists(exe) else sys.executable, os.path.abspath(__file__), "amdfrl", str(want)],
+                       capture_output=True, timeout=60, creationflags=0x08000000, cwd=HERE,
+                       env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    t = (r.stdout or b"").decode("utf-8", "replace").strip()
+    return "AMD " + (t or "끝남 %s %s" % (r.returncode, (r.stderr or b"")[-200:].decode("utf-8", "replace")))
+
+
+def frl_watch():
+    """moonview_frl.txt (숫자) 가 있는 PC 만 — 바뀔 때마다 그 값으로. 파일을 지우면 제한도 지운다."""
+    path, last = os.path.join(HERE, "moonview_frl.txt"), None
+    while True:
+        try:
+            want = int(open(path).read().strip() or 0) if os.path.exists(path) else (0 if last else None)
+            if want is not None and want != last:
+                try:
+                    res = nv_frl(min(240, want)) if want >= 0 else amd_frl_proc(-1)   # 음수 = AMD 읽기만 (시험)
+                except OSError as e:               # NVIDIA 아님 — AMD 로 (음수는 읽기만)
+                    if not (isinstance(e, FileNotFoundError) or "NvAPI 없음" in str(e)):
+                        raise
+                    res = amd_frl_proc(max(-1, min(240, want)))
+                log("리니지 최대 프레임", res)
+                last = want
+        except Exception as e:
+            log("리니지 최대 프레임 실패", repr(e)[:120])
+            last = want
+        time.sleep(10)
+
+
+def agent_logon_task():
+    """윈도우 '로그온 작업'으로도 켜지게 — 시작 프로그램(Run)은 바탕화면(탐색기)이 뜬 뒤에야 켜져서, 업데이트 뒤
+    'PC 설정이 거의 완료되었습니다' 같은 전체 화면이 떠 있는 동안 상황판에 '연결 끊김'으로 나왔다 (12-13 no17, 리모트티는 붙음).
+    관리자 권한 없이 되는 방법(Register-ScheduledTask · 이 사용자 · 보통 권한)으로 한 번만 등록한다.
+    2분마다 다시 깨움 — 수신이 죽어 있으면 그때 켜지고, 살아 있으면 새 것은 agent_one 에서 바로 꺼진다 ("켜져 있고 인터넷만 되면 들어오게", 12-13).
+    'PC 설정이 거의 완료되었습니다' 권유 화면도 끈다 (설정 > 알림 > '장치 설정을 완료하는 방법 제안' 과 같음 — 이 사용자만)."""
+    import subprocess, base64, winreg
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement") as kk:
+            winreg.SetValueEx(kk, "ScoobeSystemSettingEnabled", 0, winreg.REG_DWORD, 0)
+    except Exception as e:
+        log("설정 권유 화면 끄기 오류", repr(e)[:120])
+    try:
+        q = subprocess.run(["schtasks", "/Query", "/TN", "MoonViewAgent", "/XML"], capture_output=True, creationflags=0x08000000, timeout=20)
+        if q.returncode == 0 and b"PT2M" in q.stdout.replace(b"\x00", b""):
+            return
+        pyw = sys.executable.replace("python.exe", "pythonw.exe")
+        me = os.path.abspath(__file__)
+        ps = ("$u = \"$env:USERDOMAIN\\$env:USERNAME\"; "
+              "$a = New-ScheduledTaskAction -Execute '%s' -Argument '\"%s\" agent' -WorkingDirectory '%s'; "
+              "$t = New-ScheduledTaskTrigger -AtLogOn -User $u; "
+              "$t.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 2)).Repetition; "
+              "$p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited; "
+              "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0 -MultipleInstances IgnoreNew; "
+              "Register-ScheduledTask -TaskName 'MoonViewAgent' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null"
+              ) % (pyw.replace("'", "''"), me.replace("'", "''"), HERE.replace("'", "''"))
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+                            base64.b64encode(ps.encode("utf-16-le")).decode()], capture_output=True, creationflags=0x08000000, timeout=60)
+        log("로그온 작업 등록", "됨" if r.returncode == 0 else "안 됨 " + r.stderr.decode("cp949", "replace")[:160])
+    except Exception as e:
+        log("로그온 작업 등록 오류", repr(e)[:160])
+
+
+def run_agent(cfg):
+    from PIL import ImageGrab
+    if not agent_one():                                    # 2분마다 깨우는 로그온 작업 — 살아 있으면 조용히 끝
+        return
+    if is_system():
+        IS_SYS[0] = True
+        log("로그인 화면용 수신 시작 (SYSTEM)", VERSION)
+        threading.Thread(target=sys_agent_watch, daemon=True).start()
+    else:
+        threading.Thread(target=lambda: (agent_logon_task(), guard_install()), daemon=True).start()
+        threading.Thread(target=frl_watch, daemon=True).start()
+    try:
+        SUN_QUIET[0] = sunshine_quiet()
+    except Exception as e:
+        SUN_QUIET[0] = "오류 %r" % e
+    log("Sunshine 알림", SUN_QUIET[0])
+    def pace():
+        try:
+            log("보내기 속도 상한", tailscale_pace(cfg))
+        except Exception as e:
+            log("보내기 속도 상한 오류", repr(e))
+    threading.Thread(target=pace, daemon=True).start()
+
+    def av_prep():                                         # TCP 화면용 PyAV 를 미리 — 깔려 있으면 바로 불러 둔다 (첫 화면이 빨리 뜨게)
+        try:
+            import av  # noqa: F401
+            AV_OK[0] = True
+        except ImportError as e:
+            if not av_blocked(e):
+                time.sleep(secrets.randbelow(90))          # 없으면 깔기 — 22대가 한꺼번에 받지 않게 조금씩 늦춰서
+                ensure_av()
+        if not ff_path():                                  # 그래픽카드 직접 압축용 ffmpeg — 중계 PC 에서 (0~4분 늦춰서, 실패하면 10분 뒤 다시)
+            time.sleep(secrets.randbelow(240))
+            while not ensure_ff(cfg):
+                time.sleep(600)
+    threading.Thread(target=av_prep, daemon=True).start()
+    def boost_loop():                                      # 송출 우선순위 — 서비스가 다시 켜져도 30초 안에 다시 높임
+        while True:
+            try:
+                r = sunshine_boost()
+                if r != SUN_BOOST[0]:
+                    log("Sunshine 우선순위", r)
+                SUN_BOOST[0] = r
+            except Exception as e:
+                SUN_BOOST[0] = "오류 %r" % e
+            time.sleep(30)
+    threading.Thread(target=boost_loop, daemon=True).start()
+    try:                                                   # 지난번에 바꿔 둔 채 꺼졌으면 (업데이트 등) 원래대로
+        with open(PRIO_PATH) as fp:
+            for pid in json.load(fp):
+                set_prio(int(pid), 0x20)
+        os.remove(PRIO_PATH)
+        log("게임 클라 우선순위 원래대로")
+    except Exception:
+        pass
+    gp = {}
+    while True:
+        s = None
+        try:
+            s = socket.create_connection((cfg["hub"], cfg["port"]), timeout=10)
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            s.settimeout(20)
+            send_msg(s, T_HELLO, hello(cfg, "agent"))
+            log("중계에 붙음", cfg["hub"], cfg["port"])
+            import queue
+            slk = threading.Lock()                         # 파일 일꾼과 함께 쓰는 보내기 자물쇠
+            focus = {"w": 0, "ev": threading.Event(), "alive": True, "crop": False, "rect": None,
+                     "fq": queue.Queue(), "cfg": cfg}
+            threading.Thread(target=agent_reader, args=(s, focus), daemon=True).start()
+            threading.Thread(target=agent_files, args=(s, focus, slk, focus["fq"]), daemon=True).start()
+
+            def ss(t, p=b""):
+                with slk:
+                    send_msg(s, t, p)
+            shots = {"cv": threading.Condition(), "img": None, "t": 0.0}
+            threading.Thread(target=agent_grabber, args=(focus, shots), daemon=True).start()
+            import ctypes
+            last, last_t, next_thumb, last_big, big_was, used_t = None, 0.0, 0.0, None, 0, 0.0
+            try:                                           # 중계가 이 PC 에서 도는지 (중계 주소가 이 PC 주소) — 집 PC
+                with socket.socket() as s_:
+                    s_.bind((cfg["hub"], 0))
+                hub_here = True
+            except Exception:
+                hub_here = False
+            stat_prev, stat_t = {}, 0.0
+            cur_cache, cur_t = {}, 0.0
+            agent_stats(stat_prev)                         # CPU 는 두 번 재야 나온다 — 첫 번은 바탕
+            while focus["alive"]:
+                t0 = time.time()
+                try:
+                    game_prio(gp, (bool(focus.get("moon")) or (hub_here and cfg.get("local_prio", True)))   # 집 PC: 직접 만지는 클라 먼저 · 뒤 클라 양보 (12-13 사용자 승인)
+                              and cfg.get("game_prio", True) and not VID_NOPRIO[0], local=hub_here and not focus.get("moon"))
+                except Exception as e:
+                    log("게임 클라 우선순위 오류", repr(e))
+                if t0 - stat_t >= (3 if focus.get("moon") else 5):   # [메인 리스트] 용 상태 — 5초마다 (고화질로 보는 중엔 3초, 그래픽카드까지)
+                    stat_t = t0
+                    try:
+                        d0 = agent_stats(stat_prev)
+                        d0["av"] = 1 if AV_OK[0] or ff_path() else 0    # TCP 화면을 보낼 수 있는지 (PyAV 깔림) — 바둑판이 보고 고른다
+                        if focus.get("moon"):
+                            d0.update(top=top_procs(stat_prev), sp=SUN_BOOST[0])
+                            try:                           # 그래픽 메모리가 넘쳐 컴퓨터 램을 빌려 쓰는지 (넘치면 게임·찍기 모두 멈칫)
+                                gm = gpu_mem() or {}
+                                d0.update(gm_ded=gm.get("ded"), gm_shr=gm.get("shr"))
+                                if t0 - stat_prev.get("gpm_t", 0) >= 15:
+                                    stat_prev["gpm_t"] = t0
+                                    d0["gpm"] = gpu_proc_mem()
+                            except Exception:
+                                pass
+                            if t0 - stat_prev.get("gpu_t", 0) >= 60:   # nvidia-smi 는 1분에 한 번만 — 띄울 때마다 그래픽 드라이버를 붙잡아 게임이 멈칫할 수 있다
+                                stat_prev["gpu_t"] = t0
+                                d0.update(gpu_stats())
+                        ss(T_STAT, json.dumps(d0).encode("utf-8"))
+                    except OSError:
+                        raise
+                    except Exception:
+                        pass
+                big_w = focus["w"]
+                if big_w != big_was:                       # 새로 크게 보기 시작 → 첫 장은 무조건 보낸다
+                    big_was, last_big = big_w, None
+                    cur_cache.clear()                      # 마우스 모양도 처음부터 다시
+                if big_w and t0 - cur_t >= 0.05:           # 크게 보는 중 — 마우스 모양이 바뀌면 보낸다
+                    cur_t = t0
+                    try:
+                        c = cursor_shape(cur_cache)
+                        if c is not None:
+                            ss(T_CUR, c)
+                    except OSError:
+                        raise
+                    except Exception:
+                        pass
+                shot = None
+                if big_w:                                  # 누가 크게 보는 중 — 찍는 일은 따로 돌고, 여기선 새 장을 압축해 보낸다
+                    with shots["cv"]:
+                        if shots["t"] <= used_t:
+                            shots["cv"].wait(0.5)
+                        img, t_img = shots["img"], shots["t"]
+                    if img is not None and t_img > used_t:
+                        used_t, shot = t_img, img
+                        data = to_jpeg(shot, min(big_w, shot.width), BIG_Q)
+                        if data != last_big:
+                            ss(T_BIG, data)
+                            last_big = data
+                if shot is None and t0 >= next_thumb and not (focus.get("moon") and not big_w):   # 고화질로 보는 중엔 온 화면 찍기 안 함 (찍을 때마다 게임 화면이 잠깐 멈춤 — 30초마다 툭)
+                    try:                      # 줄이면서 찍기 — 4K 를 통째로 찍으면 73~107ms 동안 화면 갱신이 멈춰 게임이 툭툭 끊겼다 (12-13 집 PC 잼, 줄여 찍기는 30~45ms)
+                        k_ = ctypes.windll.user32
+                        k_.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+                        old_ = k_.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+                        try:
+                            shot = grab_scaled(int(cfg["thumb_w"])).convert("RGB")
+                        finally:
+                            k_.SetThreadDpiAwarenessContext(ctypes.c_void_p(old_))
+                    except Exception:
+                        pass                  # 잠금 화면 등 — 못 찍으면 살아있다는 신호만
+                if t0 >= next_thumb:
+                    mon = focus.get("mon") or (0, 0)       # 바둑판 [모니터링 화면 설정] 이 있으면 그 값
+                    next_thumb = t0 + (mon[0] / 1000 if mon[0] else float(cfg["thumb_sec"]))
+                    if hub_here:                           # 중계·바둑판이 도는 집 PC — 칸 그림은 30초에 한 번만 (사장님이 직접 게임하는 PC 라 찍기 멈칫이 그대로 보인다)
+                        next_thumb = max(next_thumb, t0 + 30)
+                    if focus.get("moon") and not big_w:    # 고화질로 보는 중 — 찍지 않고 살아있다는 신호만
+                        next_thumb = t0 + 5
+                    data = to_jpeg(shot, int(cfg["thumb_w"]), mon[1] or int(cfg["thumb_q"])) if shot else None
+                    if data and (data != last or t0 - last_t > 10):
+                        ss(T_THUMB, data)
+                        last, last_t = data, t0
+                    elif t0 - last_t > 10:
+                        ss(T_PING)
+                        last_t = t0
+                if not big_w:                              # 크게 보는 중엔 새 장이 오는 대로 바로 (위에서 기다림)
+                    focus["ev"].wait(max(0.03, min(next_thumb, stat_t + 5, t0 + 1 if focus.get("moon") or hub_here else 1e18) - time.time()))   # 보는 중·집 PC 는 1초마다 (앞 클라 바뀜 확인)
+                    focus["ev"].clear()
+            raise ConnectionError("중계가 끊음")
+        except Exception as e:
+            log("중계와 끊김 — 5초 뒤 다시", repr(e))
+        finally:
+            try:
+                game_prio(gp, False)                       # 끊기면 게임 클라 우선순위 원래대로
+            except Exception:
+                pass
+            try:
+                if s:
+                    s.close()
+            except Exception:
+                pass
+        time.sleep(5)
+
+
+# ───────────────────────── 단축키 (리모트티처럼) ─────────────────────────
+# 키 = [가상키 번호, 조합(1 Ctrl · 2 Shift · 4 Alt), 보이는 이름]. 바둑판·1:1 창(일반 창·Moonlight) 어디서든 같다.
+HOTKEYS = [("open", "1:1 제어창 열기 (고른 PC)", [0xC0, 0, "`"]),
+           ("close", "1:1 제어창 닫기", [0xC0, 0, "`"]),
+           ("prev", "1:1 제어창 컴퓨터 이전 이동", [0x76, 0, "F7"]),
+           ("next", "1:1 제어창 컴퓨터 다음 이동", [0x77, 0, "F8"]),
+           ("first", "1:1 제어창 컴퓨터 처음 이동", [0x24, 3, "Ctrl+Shift+Home"]),
+           ("max", "1:1 제어창 화면 크기 변경 (최대화, 일반)", [0xC0, 1, "Ctrl+`"]),
+           ("zoom", "1:1 제어창 클라 하나만 ↔ 전체 (일반 창)", None),
+           ("mouse", "1:1 제어창 마우스 꺼내기 / 넣기 (Moonlight)", None),
+           ("minimize", "1:1 제어창 작업표시줄로 내리기", None),
+           ("file", "싱글 파일 전송 (이 PC ↔ 그 PC 파일 주고받기)", [0x53, 1, "Ctrl+S"])]
+OLD_KEYS = {"quit": "close", "window": "max", "minimize": "minimize", "mouse": "mouse", "zoom": "zoom"}
+MOD_KEYS = {0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xE5, 0x15, 0x19}
+KEY_NAMES = {0xC0: "`", 0x24: "Home", 0x23: "End", 0x21: "PageUp", 0x22: "PageDown", 0x2D: "Insert",
+             0x2E: "Delete", 0x25: "←", 0x26: "↑", 0x27: "→", 0x28: "↓", 0x20: "Space", 0x09: "Tab",
+             0x0D: "Enter", 0x1B: "Esc", 0x13: "Pause", 0x91: "ScrollLock", 0x08: "Backspace", 0x14: "CapsLock",
+             0x2C: "PrintScreen", 0x6A: "Num*", 0x6B: "Num+", 0x6D: "Num-", 0x6E: "Num.", 0x6F: "Num/",
+             0xBA: ";", 0xBB: "=", 0xBC: ",", 0xBD: "-", 0xBE: ".", 0xBF: "/", 0xDB: "[", 0xDC: "\\", 0xDD: "]",
+             0xDE: "'"}
+
+
+def hk_name(vk, mods):
+    if 0x70 <= vk <= 0x87:
+        n = "F%d" % (vk - 0x6F)
+    elif 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A:
+        n = chr(vk)
+    elif 0x60 <= vk <= 0x69:
+        n = "Num%d" % (vk - 0x60)
+    else:
+        n = KEY_NAMES.get(vk, "키%d" % vk)
+    return "".join(m for b, m in ((1, "Ctrl+"), (2, "Shift+"), (4, "Alt+")) if mods & b) + n
+
+
+def hk_load(cfg):
+    """{동작: {"k": [vk, 조합, 이름] 또는 None, "use": 켬}} — 없으면 리모트티와 같은 기본값 (옛 [키 설정] 은 옮겨 온다)."""
+    saved = cfg.get("hotkeys")
+    hk = {}
+    for act, _, dflt in HOTKEYS:
+        v = (saved or {}).get(act) if isinstance(saved, dict) else None
+        if isinstance(v, dict) and (v.get("k") is None or (isinstance(v["k"], list) and len(v["k"]) == 3)):
+            hk[act] = {"k": v.get("k"), "use": bool(v.get("use", True))}
+        else:
+            hk[act] = {"k": list(dflt) if dflt else None, "use": True}
+    if saved is None:                                      # 옛 [키 설정] 에서 정해 둔 키
+        for old, v in (cfg.get("keys") or {}).items():
+            if v and OLD_KEYS.get(old) in hk:
+                hk[OLD_KEYS[old]]["k"] = [int(v[0]), 0, hk_name(int(v[0]), 0)]
+    return hk
+
+
+def hk_find(hk, vk, mods):
+    return [a for a, v in hk.items() if v["use"] and v["k"] and v["k"][0] == vk and v["k"][1] == mods]
+
+
+def cur_mods():
+    import ctypes
+    g = ctypes.windll.user32.GetAsyncKeyState
+    return (1 if g(0x11) & 0x8000 else 0) | (2 if g(0x10) & 0x8000 else 0) | (4 if g(0x12) & 0x8000 else 0)
+
+
+def no_ime(w):
+    """이 창에서는 내 PC 한글 입력기를 끈다 — 켜져 있으면 한글 상태에서 누른 키가 전부 'IME 처리 중'(0xE5)으로 와서
+    그 PC 로 글자가 안 갔다 (12-13 사용자: 큰 창에서 한글이 안 쳐짐). 끄면 한/영(0x15)·글자 키가 그대로 와서
+    그 PC 의 한글 입력기가 받아 조합한다."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        imm = ctypes.windll.imm32
+        imm.ImmAssociateContextEx.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.DWORD]
+        w.update_idletasks()
+        for h in {int(w.wm_frame(), 16), w.winfo_id()}:
+            imm.ImmAssociateContextEx(h, None, 0x0001)     # IACE_CHILDREN — 안쪽 그림 칸까지
+    except Exception as e:
+        log("큰 창 입력기 끄기 실패", repr(e)[:120])
+
+
+class MoonKeys:
+    """Moonlight 가 맨 앞 창일 때만, 단축키를 먹고 (Moonlight 로 안 보내고) 바둑판이 처리하게 줄을 세운다."""
+
+    def __init__(self, hk, off=False):
+        import collections
+        self.hk, self.off, self.held, self.q = {}, False, set(), collections.deque()
+        self.board, self.bq = 0, collections.deque()      # 바둑판 창 · 바둑판 위에서 누른 '열기' 키 (` = 바둑판 최소화)
+        self.set(hk, off)
+
+    def set(self, hk, off=False):
+        self.hk, self.off = hk, off
+
+    @staticmethod
+    def proc_name(pid):
+        """살아 있는 프로그램의 실행파일 이름(소문자). 없거나 끝났으면 ""."""
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.windll.kernel32
+        hp = k.OpenProcess(0x1000, False, int(pid))
+        if not hp:
+            return ""
+        buf, n, code = ctypes.create_unicode_buffer(512), wintypes.DWORD(512), wintypes.DWORD()
+        ok = k.QueryFullProcessImageNameW(hp, 0, buf, ctypes.byref(n))
+        alive = k.GetExitCodeProcess(hp, ctypes.byref(code)) and code.value == 259     # STILL_ACTIVE
+        k.CloseHandle(hp)
+        return buf.value.rsplit("\\", 1)[-1].lower() if ok and alive else ""
+
+    @staticmethod
+    def moonlight_in_front():
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        pid = wintypes.DWORD()
+        u.GetWindowThreadProcessId(u.GetForegroundWindow(), ctypes.byref(pid))
+        return "moonlight" in MoonKeys.proc_name(pid.value)
+
+    @staticmethod
+    def windows(pid):
+        """그 프로그램의 보이는 창들 [(창, 종류이름)] — 화면 전송 창(SDL)이 앞에 온다."""
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def each(h, _):
+            p = wintypes.DWORD()
+            u.GetWindowThreadProcessId(h, ctypes.byref(p))
+            if p.value == pid and u.IsWindowVisible(h) and u.GetWindowTextLengthW(h) > 0:
+                buf = ctypes.create_unicode_buffer(128)
+                u.GetClassNameW(h, buf, 128)
+                found.append((h, buf.value))
+            return True
+
+        u.EnumWindows(each, 0)
+        return sorted(found, key=lambda x: not x[1].startswith("SDL"))
+
+    @staticmethod
+    def stream_window(pid):
+        """Moonlight 가 실제 화면을 받기 시작했으면 그 창 (SDL 창), 아니면 None."""
+        return next((h for h, c in MoonKeys.windows(pid) if c.startswith("SDL")), None)
+
+    @staticmethod
+    def no_anim(h):
+        """그 창의 내리기·올리기 움직임을 끈다 — 다른 PC 로 넘어갈 때 끌어오는 느낌 없이 바로 (리모트티처럼)."""
+        import ctypes
+        try:
+            v = ctypes.c_int(1)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(h), 3, ctypes.byref(v), 4)   # TRANSITIONS_FORCEDISABLED
+        except Exception:
+            pass
+
+    @staticmethod
+    def force_front(h):
+        """창을 맨 앞으로 — 다른 프로그램(Moonlight 등)이 앞에 있어도 (윈도우가 막지 않게 입력을 잠깐 붙여서)."""
+        import ctypes
+        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+        fg = u.GetForegroundWindow()
+        ft, me = u.GetWindowThreadProcessId(fg, None) if fg else 0, k.GetCurrentThreadId()
+        if ft and ft != me:
+            u.AttachThreadInput(me, ft, True)
+        try:
+            u.BringWindowToTop(h)
+            u.SetForegroundWindow(h)
+        finally:
+            if ft and ft != me:
+                u.AttachThreadInput(me, ft, False)
+
+    @staticmethod
+    def bring_front(pid):
+        """그 프로그램의 창을 (내려가 있으면 올려서) 맨 앞으로. 창이 없으면 False."""
+        import ctypes
+        u = ctypes.windll.user32
+        for h, _ in MoonKeys.windows(pid):
+            MoonKeys.no_anim(h)
+            if u.IsIconic(h):
+                u.ShowWindow(h, 9)                         # SW_RESTORE
+            MoonKeys.force_front(h)
+            return True
+        return False
+
+    @staticmethod
+    def send(letter):
+        import ctypes
+        u = ctypes.windll.user32
+        seq = [0x11, 0x12, 0x10, letter]                   # Ctrl, Alt, Shift, 글자
+        for vk in seq:
+            u.keybd_event(vk, u.MapVirtualKeyW(vk, 0), 0, 0)
+        time.sleep(0.03)
+        for vk in reversed(seq):
+            u.keybd_event(vk, u.MapVirtualKeyW(vk, 0), 2, 0)
+
+    def on_key(self, vk, down, in_front):
+        """True 면 그 키를 먹는다 (Moonlight 로 안 간다)."""
+        if not down:
+            if vk in self.held:
+                self.held.discard(vk)
+                return True
+            return False
+        if vk in self.held:                                # 꾹 누르고 있는 동안 반복 입력 — 먹기만
+            return True
+        if self.off or vk in MOD_KEYS:
+            return False
+        acts = hk_find(self.hk, vk, cur_mods())
+        if acts and in_front():
+            self.held.add(vk)
+            self.q.append(acts)
+            return True
+        if acts and "open" in acts and self.over_board():  # 마우스가 (보이는) 바둑판 위 — 바둑판이 앞 창이 아니어도 최소화
+            self.held.add(vk)
+            self.bq.append(1)
+            return True
+        return False
+
+    def over_board(self):
+        import ctypes
+        from ctypes import wintypes
+        if not self.board:
+            return False
+        u = getattr(self, "_u", None)
+        if u is None:                                      # 따로 불러 다른 곳의 argtypes 와 안 섞이게
+            u = self._u = ctypes.WinDLL("user32")
+            u.WindowFromPoint.argtypes, u.WindowFromPoint.restype = [wintypes.POINT], ctypes.c_void_p
+            u.GetAncestor.argtypes, u.GetAncestor.restype = [ctypes.c_void_p, ctypes.c_uint], ctypes.c_void_p
+            u.IsIconic.argtypes = [ctypes.c_void_p]
+        pt = wintypes.POINT()
+        if not u.GetCursorPos(ctypes.byref(pt)):
+            return False
+        h = u.WindowFromPoint(pt)
+        return bool(h) and (u.GetAncestor(h, 2) or 0) == self.board and not u.IsIconic(self.board)
+
+    def start(self):
+        threading.Thread(target=self._hook_loop, daemon=True).start()
+
+    def _hook_loop(self):
+        import ctypes
+        from ctypes import wintypes
+        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+        LRESULT = ctypes.c_ssize_t
+        HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+        class KB(ctypes.Structure):
+            _fields_ = [("vk", wintypes.DWORD), ("scan", wintypes.DWORD), ("flags", wintypes.DWORD),
+                        ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
+
+        u.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+        u.CallNextHookEx.restype = LRESULT
+        u.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+        u.SetWindowsHookExW.restype = wintypes.HHOOK
+        k.GetModuleHandleW.restype = wintypes.HMODULE
+
+        def proc(code, wp, lp):
+            try:
+                if code == 0 and self.hk:
+                    kb = ctypes.cast(lp, ctypes.POINTER(KB)).contents
+                    if not kb.flags & 0x10:                # 내가 보낸 키(injected)는 그대로 통과
+                        if self.on_key(kb.vk, wp in (0x100, 0x104), self.moonlight_in_front):
+                            return 1
+            except Exception:
+                pass
+            return u.CallNextHookEx(None, code, wp, lp)
+
+        self._proc = HOOKPROC(proc)                        # 지워지지 않게 잡아둔다
+        if not u.SetWindowsHookExW(13, self._proc, k.GetModuleHandleW(None), 0):
+            log("키 바꾸기 시작 실패")
+            return
+        msg = wintypes.MSG()
+        while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            pass
+
+
+def save_cfg_items(items):
+    """moonview.json 에 이 값들만 얹어 저장 (다른 값은 그대로)."""
+    try:
+        with open(CFG_PATH, encoding="utf-8") as fp:
+            data = json.load(fp)
+        data.update(items)
+        with open(CFG_PATH, "w", encoding="utf-8") as fp:
+            json.dump(data, fp, ensure_ascii=False, indent=2)
+    except Exception as ex:
+        log("설정 저장 실패", repr(ex))
+
+
+def dpapi(data, protect):
+    """윈도우 DPAPI — 이 PC·이 윈도우 계정에서만 풀리는 암호화 (비밀번호를 글자 그대로 저장하지 않으려고)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    buf = ctypes.create_string_buffer(data, len(data))
+    src, dst = BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), BLOB()
+    fn = ctypes.windll.crypt32.CryptProtectData if protect else ctypes.windll.crypt32.CryptUnprotectData
+    if not fn(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(dst)):
+        raise OSError("DPAPI 실패")
+    try:
+        return ctypes.string_at(dst.pbData, dst.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(dst.pbData, ctypes.c_void_p))
+
+
+# ───────────────────────── 페어링 (손으로 PIN 넣지 않고) ─────────────────────────
+def pair_one(moonlight, addr, user, pw, name):
+    """한 PC 페어링: Moonlight 를 정해둔 PIN 으로 페어링 시작 → 그 PC 의 Sunshine 에 같은 PIN 을 넣는다.
+    돌려주는 것: (성공?, 안내 글)"""
+    import subprocess, ssl, base64, random, urllib.request, urllib.error
+    ctx = ssl._create_unverified_context()                 # Sunshine 인증서는 자기 서명
+    base = "https://%s:47990" % addr
+    auth = base64.b64encode(("%s:%s" % (user, pw)).encode("utf-8")).decode("ascii")
+    mine = tailscale_ip()                                  # 그 PC 가 보는 내 주소 — 내 페어링 요청 고르기용
+
+    def call(method, path, data=None, timeout=8):
+        # Origin·Referer 를 안 붙인다 — 그래야 Sunshine 의 CSRF 검사에 안 걸린다 (브라우저가 아니니까)
+        req = urllib.request.Request(base + path, data=data, method=method, headers={
+            "Authorization": "Basic " + auth, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, context=ctx, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8") or "{}")
+
+    # 먼저: 아이디·비밀번호 확인 + 이미 쌓여 있던 (지난 시도의) 페어링 요청 번호를 기억 — 그건 건드리지 않는다
+    new_api, before = True, set()
+    try:
+        before = {x.get("id") for x in (call("GET", "/api/pin").get("pairings") or [])}
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            return False, "아이디·비밀번호가 틀림"
+        if e.code == 403:
+            return False, "Sunshine 거절 (403 — 원격 접속 막힘)"
+        new_api = False                                    # 옛 Sunshine — 요청 번호 없이 PIN 만
+    except Exception as e:
+        return False, "연결 안 됨 (%s)" % e.__class__.__name__
+
+    pin = "%04d" % random.randint(0, 9999)
+    p = subprocess.Popen([moonlight, "pair", addr, "--pin", pin])
+    posted, why, t0 = False, "Sunshine 이 대답하지 않음", time.time()
+    while not posted and p.poll() is None and time.time() - t0 < 30:
+        time.sleep(1.5)                                    # Moonlight 가 페어링을 시작할 때까지
+        try:
+            body = {"pin": pin, "name": name}
+            if new_api:                                    # 새 Sunshine: 방금 생긴 내 페어링 요청의 번호가 필요
+                fresh = [x for x in (call("GET", "/api/pin").get("pairings") or []) if x.get("id") not in before]
+                pick = [x for x in fresh if mine and mine in str(x.get("address", ""))] or fresh
+                if not pick:
+                    why = "Sunshine 에 새 페어링 요청이 안 보임"
+                    continue
+                body["pairing_id"] = pick[-1]["id"]
+            res = call("POST", "/api/pin", json.dumps(body).encode("utf-8"), timeout=30)
+            if res.get("status") in (True, "true"):
+                posted = True
+            else:
+                why = "Sunshine 이 PIN 을 안 받음: %s" % res
+        except urllib.error.HTTPError as e:
+            msg = ""
+            try:
+                msg = json.loads(e.read().decode("utf-8")).get("error", "")
+            except Exception:
+                pass
+            why = "아이디·비밀번호가 틀림" if e.code == 401 else "Sunshine 거절 (%d %s)" % (e.code, msg)
+            if e.code in (401, 403):
+                break
+        except Exception as e:
+            why = "연결 안 됨 (%s)" % e.__class__.__name__
+    try:
+        code = p.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        code = None
+    if posted:
+        return True, "페어링 완료"
+    if code == 0 and time.time() - t0 < 5:
+        return True, "이미 페어링되어 있음"
+    if p.poll() is None:
+        p.kill()
+    return False, why
+
+
+# ───────────────────────── 보는 쪽 ─────────────────────────
+def run_view(cfg):
+    import tkinter as tk
+    from PIL import Image, ImageTk
+    st = {"agents": [], "thumbs": {}, "dirty": set(), "conn": False, "relayout": True,
+          "sock": None, "focus": (None, 0), "big": None, "stats": {}, "mon": {"ms": 0, "q": 0}, "fwait": {}}
+    lock, slock = threading.Lock(), threading.Lock()
+
+    def send_focus(aid, w=0):
+        """중계에 "이 PC 크게 보내줘" (aid=None 이면 그만)."""
+        st["focus"] = (aid, w)
+        s = st["sock"]
+        if s:
+            try:
+                with slock:
+                    send_msg(s, T_FOCUS, json.dumps({"id": aid or "", "w": w,
+                                                     "crop": bool(aid and big.get("crop"))}).encode("utf-8"))
+            except Exception:
+                pass
+
+    def net():
+        while True:
+            s = None
+            try:
+                s = socket.create_connection((cfg["hub"], cfg["port"]), timeout=10)
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)   # 마우스·키를 바로
+                s.settimeout(60)
+                send_msg(s, T_HELLO, hello(cfg, "viewer"))
+                st["conn"], st["sock"] = True, s
+                if st["focus"][0]:                         # 크게 보던 중에 다시 붙음
+                    send_focus(*st["focus"])
+                while True:
+                    typ, body = recv_msg(s)
+                    if typ == T_LIST:
+                        with lock:
+                            st["agents"] = json.loads(body.decode("utf-8"))
+                            st["relayout"] = True
+                    elif typ == T_UPDATE:
+                        st["upd"] = json.loads(body.decode("utf-8"))
+                    elif typ == T_STAT:
+                        st["stats"] = json.loads(body.decode("utf-8"))
+                    elif typ == T_MON:
+                        st["mon"] = json.loads(body.decode("utf-8"))
+                    elif typ == T_VUPDATE:
+                        st["vupd"] = body
+                    elif typ == T_FILE:
+                        hdr, data = file_unpack(body)
+                        q = st["fwait"].get(hdr.get("rid"))
+                        if q:
+                            q.put((hdr, data))
+                    elif typ == T_CUR:
+                        (n,) = struct.unpack(">H", body[:2])
+                        with lock:
+                            st["cur"] = (body[2:2 + n].decode("utf-8"), body[2 + n:])
+                    elif typ in (T_THUMB, T_BIG):
+                        (n,) = struct.unpack(">H", body[:2])
+                        aid = body[2:2 + n].decode("utf-8")
+                        with lock:
+                            if typ == T_THUMB:
+                                st["thumbs"][aid] = body[2 + n:]
+                                st["dirty"].add(aid)
+                            else:
+                                st["big"] = (aid, body[2 + n:])
+            except Exception as e:
+                log("중계와 끊김 — 3초 뒤 다시", repr(e))
+            finally:
+                st["conn"], st["sock"] = False, None
+                try:
+                    if s:
+                        s.close()
+                except Exception:
+                    pass
+            time.sleep(3)
+
+    BG, SEL = "#1e1f22", "#ff2020"
+    try:                                                   # 작업 표시줄에 파이썬 대신 MoonView 마크가 뜨게
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MoonView.Board")
+    except Exception:
+        pass
+    root = tk.Tk()
+
+    def tk_err(*ei):                                       # 단추·타이머 안의 오류도 기록 (화면엔 안 보이니)
+        import traceback
+        log("바둑판 오류", "".join(traceback.format_exception(*ei))[-1500:])
+    root.report_callback_exception = tk_err
+    root.title("MoonView")
+    try:                                                   # 프로그램 마크 (바둑판·큰 창 모두)
+        root._icons = [tk.PhotoImage(master=root, data=d) for d in ICON_PNG]
+        root.iconphoto(True, *root._icons)
+    except Exception:
+        pass
+
+    def pin_info():                                        # 작업 표시줄에 고정해도 파이썬 마크가 아니라 MoonView 마크·명령으로 고정되게
+        try:
+            import ctypes, uuid
+            from ctypes import wintypes as wt
+            class PK(ctypes.Structure):
+                _fields_ = [("g", ctypes.c_ubyte * 16), ("pid", wt.DWORD)]
+            class PV(ctypes.Structure):
+                _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort),
+                            ("r3", ctypes.c_ushort), ("p", ctypes.c_wchar_p), ("pad", ctypes.c_void_p)]
+            def key(n):
+                k = PK(); ctypes.memmove(k.g, uuid.UUID("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3").bytes_le, 16); k.pid = n
+                return k
+            iid = (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99").bytes_le)
+            ps = ctypes.c_void_p()
+            sh = ctypes.WinDLL("shell32")
+            hw = int(root.wm_frame(), 16)
+            hr = sh.SHGetPropertyStoreForWindow(wt.HWND(hw), ctypes.byref(iid), ctypes.byref(ps))
+            if hr != 0:
+                log("고정 아이콘 정보 실패", hw, hr)
+                return
+            vt = ctypes.cast(ps, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+            setv = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(PK), ctypes.POINTER(PV))(vt[6])
+            here = os.path.dirname(os.path.abspath(__file__))
+            pyw = sys.executable.replace("python.exe", "pythonw.exe")
+            ico = os.path.join(here, "moonview.ico")
+            try:                                                                  # 시작 메뉴 바로가기 (고정하면 이걸로)
+                start_link(os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs\MoonView.lnk"),
+                           pyw, os.path.join(here, "moonview.py"), ico)
+            except Exception as e:
+                log("시작 메뉴 바로가기 실패", repr(e))
+            vals = [(5, "MoonView.Board"),                                       # 프로그램 이름표
+                    (2, '"%s" "%s" view' % (pyw, os.path.join(here, "moonview.py"))),   # 고정 아이콘을 누르면 실행할 명령
+                    (4, "MoonView")]                                             # 고정 아이콘 이름
+            if os.path.exists(ico):
+                vals.append((3, ico + ",0"))                                     # 고정 아이콘 그림
+            for n, s in vals:
+                v = PV(); v.vt = 31; v.p = s                                     # 31 = 글자(VT_LPWSTR)
+                setv(ps, ctypes.byref(key(n)), ctypes.byref(v))
+            ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vt[7])(ps)       # Commit
+            ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vt[2])(ps)      # Release
+            log("고정 아이콘 정보 넣음", hw)
+        except Exception as e:
+            log("고정 아이콘 정보 실패", repr(e))
+    root.after(300, pin_info)
+    main_geo = {"norm": None, "job": None}
+    try:                                                   # 지난번에 맞춰 둔 자리·크기 (켜진 모니터 밖이면 무시)
+        import re as _re, ctypes as _ct
+        from ctypes import wintypes as _wt
+        _g = cfg.get("main_geo")
+        _m = _re.match(r"(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)", str((_g or [""])[0]))
+        if _m:
+            _w, _h, _x, _y = (int(v.replace("+", "")) for v in _m.groups())
+            if not _ct.windll.user32.MonitorFromPoint(_wt.POINT(_x + _w // 2, _y + 15), 0):
+                _m = None
+    except Exception:
+        _m = None
+    if _m:
+        root.geometry(_g[0])
+        main_geo["norm"] = _g[0]
+        if _g[1]:
+            root.state("zoomed")
+    else:
+        root.geometry("1500x900")
+        root.state("zoomed")                               # 화면 꽉 차게 — 작은 모니터에서 아래 버튼 줄이 잘리지 않게
+
+    def main_geo_save():
+        main_geo["job"] = None
+        try:
+            z = root.state() == "zoomed"
+            g = [main_geo["norm"] or root.geometry(), z]
+            if g != cfg.get("main_geo"):
+                cfg["main_geo"] = g
+                save_cfg_items({"main_geo": g})
+        except Exception:
+            pass
+
+    def main_geo_seen(e):
+        if e.widget is not root:
+            return
+        try:
+            if root.state() == "normal":
+                main_geo["norm"] = root.geometry()         # 최대화 전 자리 (최대화로 닫아도 풀면 이 자리)
+        except Exception:
+            return
+        if main_geo["job"]:
+            root.after_cancel(main_geo["job"])
+        main_geo["job"] = root.after(1500, main_geo_save)  # 옮기거나 키우고 1.5초 뒤 저장 (갑자기 꺼져도 남게)
+
+    root.bind("<Configure>", main_geo_seen, add="+")
+    root.configure(bg=BG)
+    bar = tk.Frame(root, bg="#2b2d31")
+    bar.pack(side="bottom", fill="x")
+    status = tk.Label(bar, anchor="w", bg="#2b2d31", fg="#d0d0d0", font=("맑은 고딕", 10), padx=8)
+    tabbar = tk.Frame(root, bg="#2b2d31")
+    tabbar.pack(side="top", fill="x")
+    grid = tk.Frame(root, bg=BG)
+    grid.pack(fill="both", expand=True, padx=4, pady=4)
+    lst_fr = tk.Frame(root, bg=BG)                         # [메인 리스트] — 보일 때만 grid 자리에
+    copy_fr = tk.Frame(root, bg=BG)                        # [메인 복사] — 동시 클릭 받을 PC 고르기
+    view = {"tab": "grid", "lst_t": 0.0}
+    cells, sel, size, hold = {}, [None], [0, 0, 0.0], [0.0]
+    opened = {}                                            # 주소 → 띄워둔 Moonlight 번호 (다시 누르면 재접속 없이 앞으로)
+    try:                                                   # 지난번 바둑판이 띄워 둔 고화질은 다 끈다 — 다시 고르면 그때 새로 켠다
+        with open(OPENED_PATH, encoding="utf-8") as fp:
+            for _a, _p in json.load(fp).items():
+                if "moonlight" in MoonKeys.proc_name(_p):  # 번호가 다른 프로그램에 다시 쓰였으면 건드리지 않는다
+                    try:
+                        os.kill(int(_p), 9)
+                        log("지난번 고화질 끔", _a)
+                    except Exception:
+                        pass
+        with open(OPENED_PATH, "w", encoding="utf-8") as fp:
+            json.dump({}, fp)
+    except Exception:
+        pass
+    hk = hk_load(cfg)
+    mk = MoonKeys(hk, bool(cfg.get("hotkeys_off")))
+    mk.start()
+    if int(cfg.get("smooth_kbps") or 0) == 10000 and not cfg.get("kbps_1211"):
+        # 10Mb 는 큰 사진·숨긴 연결이 같이 올라가던 때 낮춘 값 — 그 원인을 고친 지금은 너무 낮아 화면이 크게 바뀔 때(클라 확대 등) 흐렸다 선명해짐
+        cfg.update(smooth_kbps=15000, kbps_1211=True)
+        save_cfg_items({"smooth_kbps": 15000, "kbps_1211": True})
+    if int(cfg.get("smooth_kbps") or 0) == 15000 and not cfg.get("kbps_1212"):
+        # 절전 해제·클라 전환처럼 화면이 통째로 바뀔 때 15Mb 로는 그 몇 장을 크게 뭉개 '확 흐려졌다 돌아옴' (12-12) — 20Mb 로
+        cfg.update(smooth_kbps=20000, kbps_1212=True)
+        save_cfg_items({"smooth_kbps": 20000, "kbps_1212": True})
+        log("고화질 화질 15000 → 20000")
+    if not cfg.get("res_1212"):
+        # 2560x1440·20Mb 는 한 장이 커서 게임 PC 쪽 인터넷에서 조각이 뭉텅이로 빠짐 → 멈춤·흐림·'느린 연결' 빨간 글씨 반복 (12-12 17시 실측:
+        # 14장 통째 빠짐, 이 PC 쪽 버림 0). 1920x1080·12Mb = 화소당 화질은 같고(5.4→5.8) 한 장 크기는 0.6배.
+        cfg.update(smooth_kbps=12000, smooth_w=1920, res_1212=True)
+        save_cfg_items({"smooth_kbps": 12000, "smooth_w": 1920, "res_1212": True})
+        log("고화질 2560x1440 20000 → 1920x1080 12000")
+    if cfg.get("smooth_w") == 1920 and not cfg.get("res_native_1212"):
+        # 1920 으로 줄인 건 끊김 대책이었지만 끊김은 보내는 양(Mb)이 좌우 — 해상도를 줄이면 2560 게임 화면의 작은 글씨만 뭉개짐
+        cfg.update(smooth_w=None, res_native_1212=True)
+        save_cfg_items({"smooth_w": None, "res_native_1212": True})
+        log("고화질 해상도 1920 상한 풂 — 게임 PC 원래 해상도로")
+    if not cfg.get("kbps_8_1212"):
+        # 작업을 시작해 화면이 확 바뀌는 순간 큰 장이 몰려 게임 PC 쪽 회선이 0.5초어치(33장)를 통째로 버림 → 멈춤·흐림 반복
+        # (12-12 18:13 no6 실측, 가만히 있을 땐 1초에 1장이라 멀쩡). 핑은 0.1초 간격 312/312 깨끗 = 길은 멀쩡, 몰릴 때만 넘침.
+        # 흐림이 조금 늘더라도 멈추지 않는 쪽으로 12 → 8Mb.
+        cfg.update(smooth_kbps=8000, kbps_8_1212=True, kbps_1211=True, kbps_1212=True)   # 옛 자동 올리기(10→15→20)가 고른 값을 덮지 않게
+        save_cfg_items({"smooth_kbps": 8000, "kbps_8_1212": True, "kbps_1211": True, "kbps_1212": True})
+        log("고화질 12000 → 8000")
+    try:                                                   # Moonlight 가 경고(원격 마우스 모드)를 보여 주느라 연결 전에 3.5초를 그냥 기다린다
+        import winreg                                      # (StreamSegue.qml: 경고 있으면 3000+500ms 뒤 session.start) — 경고 보기를 끈다
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Moonlight Game Streaming Project\Moonlight") as rk:
+            try:
+                cur = winreg.QueryValueEx(rk, "confwarnings")[0]
+            except OSError:
+                cur = None
+            if str(cur).lower() != "false":
+                winreg.SetValueEx(rk, "confwarnings", 0, winreg.REG_SZ, "false")
+                log("Moonlight 시작 경고 끔 (연결 3.5초 빨라짐)")
+    except Exception as ex:
+        log("Moonlight 경고 끄기 실패", repr(ex))
+        log("고화질 화질 10000 → 15000")
+    tap = ClickTap()
+
+    def settings_dialog(tab="hot"):
+        """[환경 설정] — 리모트티처럼: 단축키 · PC 배치 · 모니터링 화면. [적용] 을 누르면 바로 바뀐다."""
+        from tkinter import ttk, messagebox
+        if view.get("dlg"):
+            try:
+                view["dlg"].destroy()
+            except Exception:
+                pass
+        LB, F, FB = "#f3f3f3", ("맑은 고딕", 11), ("맑은 고딕", 11, "bold")
+        d = tk.Toplevel(root)
+        view["dlg"] = d
+        d.title("환경 설정")
+        d.configure(bg=LB)
+        d.transient(root)
+        d.resizable(False, False)
+        left = tk.Frame(d, bg=LB, padx=10, pady=10)
+        left.pack(side="left", fill="y")
+        body = tk.Frame(d, bg="#fff", padx=18, pady=14, highlightthickness=1, highlightbackground="#ccc")
+        body.pack(side="left", fill="both", expand=True, padx=(0, 10), pady=10)
+        pages, btns = {}, {}
+
+        def show(name):
+            for k, fr in pages.items():
+                fr.pack_forget()
+                btns[k].configure(bg="#7a7a7a" if k == name else "#fff", fg="#fff" if k == name else "#000")
+            pages[name].pack(fill="both", expand=True)
+
+        for k, t in (("hot", "단축키"), ("layout", "PC 배치"), ("mon", "모니터링 화면")):
+            btns[k] = tk.Button(left, text=t, font=FB, width=13, height=2, relief="flat", bg="#fff",
+                                command=lambda k=k: show(k))
+            btns[k].pack(pady=3)
+            pages[k] = tk.Frame(body, bg="#fff")
+
+        # ── 단축키 ──
+        work = {a: {"k": list(v["k"]) if v["k"] else None, "use": v["use"]} for a, v in hk.items()}
+        titles = {a: t for a, t, _ in HOTKEYS}
+        pg = pages["hot"]
+        tk.Label(pg, text="Keyboard & Mouse", bg="#fff", font=("맑은 고딕", 20)).pack(anchor="w")
+        tk.Frame(pg, bg="#000", height=2).pack(fill="x", pady=(4, 10))
+        sty = ttk.Style(d)
+        sty.configure("Hot.Treeview", font=F, rowheight=32)
+        sty.configure("Hot.Treeview.Heading", font=FB, background="#1c1e4a", foreground="#000")
+        tv = ttk.Treeview(pg, columns=("use", "act", "key"), show="headings", height=len(HOTKEYS) + 1,
+                          style="Hot.Treeview", selectmode="browse")
+        for c, t, w in (("use", "사용", 60), ("act", "동작", 470), ("key", "단축키", 230)):
+            tv.heading(c, text=t)
+            tv.column(c, width=w, anchor="center" if c != "act" else "w")
+        tv.pack()
+        wait = [None]
+
+        def fill():
+            for a, _, _ in HOTKEYS:
+                v = work[a]
+                key = "키를 누르세요… (Esc 취소)" if wait[0] == a else (v["k"][2] if v["k"] else "(없음)")
+                vals = ("☑" if v["use"] else "☐", titles[a], key)
+                if tv.exists(a):
+                    tv.item(a, values=vals)
+                else:
+                    tv.insert("", "end", iid=a, values=vals)
+            tv.item("dblclick", values=("☑", "1:1 제어창 열기", "마우스 두 번 클릭")) if tv.exists(
+                "dblclick") else tv.insert("", 0, iid="dblclick", values=("☑", "1:1 제어창 열기", "마우스 두 번 클릭"))
+
+        def grab(a=None):
+            a = a or (tv.selection() or [None])[0]
+            if a and a in work:
+                wait[0] = a
+                fill()
+                d.focus_force()
+
+        def on_click(e):
+            row, col = tv.identify_row(e.y), tv.identify_column(e.x)
+            if row in work and col == "#1":                # 사용 칸을 누르면 켜고 끄기
+                work[row]["use"] = not work[row]["use"]
+                fill()
+                return "break"
+
+        def on_key(e):
+            a = wait[0]
+            if not a:
+                return
+            vk = e.keycode
+            if vk in MOD_KEYS:
+                return "break"
+            wait[0] = None
+            if vk != 0x1B:
+                mods = cur_mods()
+                work[a]["k"] = [vk, mods, hk_name(vk, mods)]
+                for b in work:                             # 같은 키가 다른 동작에 있으면 그쪽은 지운다 (열기·닫기는 같아도 됨)
+                    if b != a and work[b]["k"] and work[b]["k"][:2] == [vk, mods] and {a, b} != {"open", "close"}:
+                        work[b]["k"] = None
+            fill()
+            return "break"
+
+        def clear_key():
+            a = (tv.selection() or [None])[0]
+            if a in work:
+                work[a]["k"] = None
+                fill()
+
+        def reset_keys():
+            for a, _, dflt in HOTKEYS:
+                work[a] = {"k": list(dflt) if dflt else None, "use": True}
+            fill()
+
+        tv.bind("<Button-1>", on_click)
+        tv.bind("<Double-Button-1>", lambda e: grab(tv.identify_row(e.y)))
+        d.bind("<KeyPress>", on_key)
+        off_var = tk.BooleanVar(value=bool(cfg.get("hotkeys_off")))
+        row = tk.Frame(pg, bg="#fff")
+        row.pack(fill="x", pady=(10, 0))
+        tk.Checkbutton(row, text="단축키 사용 안 함", variable=off_var, bg="#fff", font=F).pack(side="left")
+        tk.Button(row, text="키값 초기화", font=F, command=reset_keys).pack(side="right", padx=3)
+        tk.Button(row, text="키 지우기", font=F, command=clear_key).pack(side="right", padx=3)
+        tk.Button(row, text="키 바꾸기", font=F, command=grab).pack(side="right", padx=3)
+        tk.Label(pg, text="※ 줄을 두 번 누르면 키를 바꿀 수 있습니다 (Ctrl·Shift·Alt 같이 눌러도 됨).  ` 키는 Esc 아래 키\n"
+                          "※ 바둑판, 1:1 일반 창, Moonlight 화면 어디서든 같은 키로 동작합니다",
+                 bg="#fff", fg="#1f4fd8", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(8, 0))
+        fill()
+
+        # ── PC 배치 ──
+        pg = pages["layout"]
+        tk.Label(pg, text="PC 배치 설정", bg="#fff", font=("맑은 고딕", 20)).pack(anchor="w")
+        tk.Frame(pg, bg="#000", height=2).pack(fill="x", pady=(4, 14))
+        g1 = tk.LabelFrame(pg, text=" 한 행당 PC 수 ", bg="#fff", font=FB, padx=14, pady=12)
+        g1.pack(fill="x")
+        cols_var = tk.IntVar(value=int(cfg.get("cols") or 6))
+        r1 = tk.Frame(g1, bg="#fff")
+        r1.pack(anchor="w")
+        tk.Label(r1, text="한 행당", bg="#fff", font=F).pack(side="left")
+        tk.Spinbox(r1, from_=2, to=20, width=5, textvariable=cols_var, font=F, justify="right").pack(side="left", padx=6)
+        tk.Label(r1, text="개의 PC를 배치합니다.", bg="#fff", font=F).pack(side="left")
+        tk.Label(g1, text="※ 2 - 20 사이의 값만 입력 가능합니다.", bg="#fff", fg="#e02020", font=("맑은 고딕", 10)).pack(anchor="w", pady=(6, 0))
+        g2 = tk.LabelFrame(pg, text=" 화면 비율 ", bg="#fff", font=FB, padx=14, pady=12)
+        g2.pack(fill="x", pady=(14, 0))
+        rw, rh = (cfg.get("ratio") or [16, 9])[:2]
+        rw_var, rh_var = tk.IntVar(value=int(rw)), tk.IntVar(value=int(rh))
+        r2 = tk.Frame(g2, bg="#fff")
+        r2.pack(anchor="w")
+        tk.Label(r2, text="가로", bg="#fff", font=F).pack(side="left")
+        tk.Spinbox(r2, from_=1, to=9999, width=6, textvariable=rw_var, font=F, justify="right").pack(side="left", padx=6)
+        tk.Label(r2, text=":   세로", bg="#fff", font=F).pack(side="left")
+        tk.Spinbox(r2, from_=1, to=9999, width=6, textvariable=rh_var, font=F, justify="right").pack(side="left", padx=6)
+        r3 = tk.Frame(g2, bg="#fff")
+        r3.pack(anchor="w", pady=(10, 0))
+        tk.Label(r3, text="빠른 선택:", bg="#fff", font=F).pack(side="left")
+        for a_, b_ in ((16, 9), (16, 10), (4, 3), (17, 12)):
+            tk.Button(r3, text="%d:%d" % (a_, b_), font=F, command=lambda a_=a_, b_=b_: (rw_var.set(a_), rh_var.set(b_))
+                      ).pack(side="left", padx=3)
+        tk.Label(g2, text="※ 정수만 입력 가능합니다. 만약 4:2.95 비율을 원하시면 400 과 295 를 입력하시면 됩니다.",
+                 bg="#fff", fg="#1f4fd8", font=("맑은 고딕", 10)).pack(anchor="w", pady=(8, 0))
+        g5 = tk.LabelFrame(pg, text=" 1:1 고화질 화질 ", bg="#fff", font=FB, padx=14, pady=12)   # 12-12 사용자 요청: 7~12 고르기
+        g5.pack(fill="x", pady=(14, 0))
+        kb_var = tk.IntVar(value=min(40, max(5, round(int(cfg.get("vid_kbps") or 15000) / 1000))))
+        r7 = tk.Frame(g5, bg="#fff")
+        r7.pack(anchor="w")
+        tk.Label(r7, text="보내는 양", bg="#fff", font=F).pack(side="left")
+        tk.Spinbox(r7, from_=5, to=40, width=4, textvariable=kb_var, font=F, justify="right", state="readonly").pack(side="left", padx=6)
+        tk.Label(r7, text="Mb   (TCP 화면 · 처음 값 15, 리모트티는 약 20)", bg="#fff", font=F).pack(side="left")
+        tk.Label(g5, text="※ TCP 화면은 조각이 빠지지 않아 멈춤·흐림이 없습니다. 높일수록 선명하고, 회선이 모자라면 조금 늦어집니다.\n"
+                          "※ 바꾼 화질은 PC 화면을 다음에 열 때부터 적용됩니다.",
+                 bg="#fff", fg="#1f4fd8", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(8, 0))
+
+        # ── 모니터링 화면 ──
+        pg = pages["mon"]
+        tk.Label(pg, text="모니터링 화면 설정", bg="#fff", font=("맑은 고딕", 20)).pack(anchor="w")
+        tk.Frame(pg, bg="#000", height=2).pack(fill="x", pady=(4, 14))
+        mon = st.get("mon") or {}
+        ms_var = tk.IntVar(value=int(mon.get("ms") or 1500))
+        q_var = tk.IntVar(value=int(mon.get("q") or 55))        # 밀대
+        q_txt = tk.StringVar(value=str(q_var.get()))             # 숫자 칸 (비워도 오류 안 나게 따로 두고 맞춘다)
+
+        def q_from_txt(*_):
+            try:
+                v = int(q_txt.get())
+                if 10 <= v <= 100 and v != q_var.get():
+                    q_var.set(v)
+            except Exception:
+                pass
+        q_txt.trace_add("write", q_from_txt)
+        g3 = tk.LabelFrame(pg, text=" 새로고침 주기 설정 ", bg="#fff", font=FB, padx=14, pady=12)
+        g3.pack(fill="x")
+        r4 = tk.Frame(g3, bg="#fff")
+        r4.pack(anchor="w")
+        tk.Label(r4, text="새로고침 주기 :", bg="#fff", font=F).pack(side="left")
+        tk.Spinbox(r4, from_=50, to=5000, increment=50, width=6, textvariable=ms_var, font=F, justify="right").pack(side="left", padx=6)
+        tk.Label(r4, text="ms", bg="#fff", font=F).pack(side="left")
+        tk.Label(g3, text="새로고침 주기는 millisecond(밀리세컨드)로 표시됩니다.\n최소 50ms ~ 5000ms 까지 설정할 수 있습니다.",
+                 bg="#fff", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(8, 0))
+        tk.Label(g3, text="※ 0.1초 = 100ms, 0.5초 = 500ms, 1초 = 1000ms", bg="#fff", fg="#e02020",
+                 font=("맑은 고딕", 10)).pack(anchor="w")
+        g4 = tk.LabelFrame(pg, text=" 화면 화질 설정 ", bg="#fff", font=FB, padx=14, pady=12)
+        g4.pack(fill="x", pady=(14, 0))
+        tk.Label(g4, text="고화질일수록 새로고침 속도가 감소할 수 있습니다.", bg="#fff", fg="#1f4fd8",
+                 font=("맑은 고딕", 10)).pack()
+        tk.Scale(g4, from_=10, to=100, orient="horizontal", variable=q_var, length=460, showvalue=False,
+                 bg="#fff", highlightthickness=0, command=lambda v: q_txt.set(str(int(float(v))))).pack()
+        r5 = tk.Frame(g4, bg="#fff")
+        r5.pack(fill="x")
+        tk.Label(r5, text="저화질", bg="#fff", font=F).pack(side="left")
+        tk.Label(r5, text="고화질", bg="#fff", font=F).pack(side="right")
+        r6 = tk.Frame(r5, bg="#fff")
+        r6.pack()
+        tk.Label(r6, text="품질", bg="#fff", fg="#1f4fd8", font=F).pack(side="left")
+        tk.Spinbox(r6, from_=10, to=100, width=5, textvariable=q_txt, font=F, justify="right").pack(side="left", padx=6)
+        tk.Label(r6, text="%", bg="#fff", fg="#1f4fd8", font=F).pack(side="left")
+        tk.Label(pg, text="※ 게임 PC 전부에 바로 적용됩니다 (중계가 기억). 주기를 짧게·화질을 높게 할수록 인터넷과\n"
+                          "    게임 PC 부담이 커집니다. 처음 값: 1500ms · 55%",
+                 bg="#fff", fg="#666", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(10, 0))
+
+        def num(var, lo, hi, name):
+            try:
+                v = int(str(var.get()).strip())
+            except Exception:
+                raise ValueError("%s 칸에는 숫자만 넣어 주세요" % name)
+            if not lo <= v <= hi:
+                raise ValueError("%s 는 %d ~ %d 사이만 됩니다" % (name, lo, hi))
+            return v
+
+        def apply():
+            try:
+                cols = num(cols_var, 2, 20, "한 행당 PC 수")
+                rwv, rhv = num(rw_var, 1, 9999, "화면 비율 가로"), num(rh_var, 1, 9999, "화면 비율 세로")
+                ms, q = num(ms_var, 50, 5000, "새로고침 주기"), num(q_txt, 10, 100, "품질")
+            except ValueError as ex:
+                messagebox.showwarning("환경 설정", str(ex), parent=d)
+                return
+            hk.clear()
+            hk.update(work)
+            kbps = min(40, max(5, int(kb_var.get()))) * 1000
+            cfg.update(hotkeys=work, hotkeys_off=off_var.get(), cols=cols, ratio=[rwv, rhv], vid_kbps=kbps)
+            save_cfg_items({"hotkeys": work, "hotkeys_off": off_var.get(), "cols": cols, "ratio": [rwv, rhv],
+                            "vid_kbps": kbps})
+            mk.set(hk, off_var.get())
+            st["relayout"] = True
+            old = st.get("mon") or {}
+            if (ms, q) != (int(old.get("ms") or 1500), int(old.get("q") or 55)) and st["sock"]:
+                try:
+                    with slock:
+                        send_msg(st["sock"], T_MON, json.dumps({"ms": ms, "q": q}).encode("utf-8"))
+                    st["mon"] = {"ms": ms, "q": q}
+                except Exception:
+                    pass
+            view["dlg"] = None
+            d.destroy()
+            status.configure(text="환경 설정을 적용했습니다")
+            hold[0] = time.time() + 5
+
+        bot = tk.Frame(body, bg="#fff")
+        bot.pack(side="bottom", fill="x", pady=(14, 0))
+        tk.Button(bot, text="취소", font=F, width=10, command=lambda: (view.update(dlg=None), d.destroy())).pack(side="right", padx=4)
+        tk.Button(bot, text="적용", font=FB, width=10, command=apply).pack(side="right", padx=4)
+        d.protocol("WM_DELETE_WINDOW", lambda: (view.update(dlg=None), d.destroy()))
+        show(tab)
+        d.focus_force()
+
+    def pair_dialog():
+        """바둑판에 있는 PC 전부와 한 번에 페어링 — Sunshine 아이디·비밀번호만 넣으면 된다 (저장하지 않음)."""
+        d = tk.Toplevel(root)
+        d.title("페어링")
+        d.configure(bg=BG, padx=14, pady=12)
+        d.transient(root)
+        f = ("맑은 고딕", 11)
+        tk.Label(d, text="바둑판에 켜져 있는 PC 전부와 한 번에 페어링합니다.\n"
+                         "게임 PC 의 Sunshine 아이디·비밀번호를 넣으세요 (모든 PC 같은 것).",
+                 bg=BG, fg="#d0d0d0", font=f, justify="left").grid(row=0, column=0, columnspan=2, sticky="w")
+        tk.Label(d, text="아이디", bg=BG, fg="#fff", font=f).grid(row=1, column=0, sticky="e", pady=(10, 3))
+        tk.Label(d, text="비밀번호", bg=BG, fg="#fff", font=f).grid(row=2, column=0, sticky="e", pady=3)
+        e_user = tk.Entry(d, font=f, width=22)
+        e_pw = tk.Entry(d, font=f, width=22, show="*")
+        e_user.grid(row=1, column=1, sticky="w", padx=6, pady=(10, 3))
+        e_pw.grid(row=2, column=1, sticky="w", padx=6, pady=3)
+        e_user.insert(0, cfg.get("pair_user", ""))         # 지난번에 넣은 것 (비밀번호는 암호화해 둔 것을 푼다)
+        try:
+            if cfg.get("pair_pw"):
+                e_pw.insert(0, dpapi(base64.b64decode(cfg["pair_pw"]), False).decode("utf-8"))
+        except Exception:
+            pass
+        # 결과 칸 — 넓게, 줄바꿈, 마우스로 골라 Ctrl+C 복사 가능 (글은 못 고치게)
+        out = tk.Text(d, bg="#000", fg="#fff", font=("맑은 고딕", 10), width=90, height=14, wrap="word",
+                      padx=6, pady=4, insertbackground="#000")
+        out.grid(row=4, column=0, columnspan=2, pady=(10, 0), sticky="nsew")
+        out.bind("<Key>", lambda e: None if (e.state & 0x4 and e.keysym.lower() in ("c", "a")) else "break")
+        d.resizable(True, True)
+        d.grid_columnconfigure(1, weight=1)
+        d.grid_rowconfigure(4, weight=1)
+        lines, done, shown = [], [False], [None]
+
+        def copy_all():
+            d.clipboard_clear()
+            d.clipboard_append("\n".join(lines))
+            copy_btn.configure(text="복사됨 ✔")
+            d.after(1500, lambda: copy_btn.configure(text="결과 복사"))
+
+        copy_btn = tk.Button(d, text="결과 복사", font=("맑은 고딕", 10), command=copy_all)
+        copy_btn.grid(row=5, column=0, columnspan=2, pady=(6, 0))
+
+        def work(user, pw):
+            mine = tailscale_ip()
+            with lock:
+                todo = [a for a in sorted(st["agents"], key=lambda a: (a["no"] or 9999, a["name"]))
+                        if a["online"] and a.get("addr") and a["addr"] != mine]
+            if not todo:
+                lines.append("페어링할 PC 가 없습니다 (켜져 있는 다른 PC 가 없음)")
+            for a in todo:
+                lines.append("%s … 페어링하는 중" % a["name"])
+                ok, why = pair_one(cfg["moonlight"], a["addr"], user, pw, socket.gethostname())
+                lines[-1] = "%s %s — %s" % ("✔" if ok else "✘", a["name"], why)
+                if why == "아이디·비밀번호가 틀림":
+                    lines.append("멈춤: 아이디·비밀번호를 확인하고 다시 누르세요")
+                    break
+            done[0] = True
+
+        def start():
+            if not os.path.exists(cfg["moonlight"]):
+                lines[:] = ["Moonlight 가 없습니다: %s" % cfg["moonlight"]]
+                return
+            if not e_user.get() or not e_pw.get():
+                lines[:] = ["아이디와 비밀번호를 넣으세요"]
+                return
+            if str(btn.cget("state")) == "disabled":         # 이미 도는 중 (엔터 두 번 등)
+                return
+            btn.configure(state="disabled")
+            lines.clear()
+            done[0] = False
+            try:                                           # 다음에 다시 안 넣게 기억 — 비밀번호는 암호화해서
+                cfg["pair_user"] = e_user.get()
+                cfg["pair_pw"] = base64.b64encode(dpapi(e_pw.get().encode("utf-8"), True)).decode("ascii")
+                save_cfg_items({"pair_user": cfg["pair_user"], "pair_pw": cfg["pair_pw"]})
+            except Exception as ex:
+                log("페어링 아이디·비밀번호 저장 실패", repr(ex))
+            threading.Thread(target=work, args=(e_user.get(), e_pw.get()), daemon=True).start()
+
+        def poll():
+            if not d.winfo_exists():
+                return
+            txt = "\n".join(lines)
+            if txt != shown[0]:                            # 바뀔 때만 다시 쓴다 (고르던 글이 풀리지 않게)
+                shown[0] = txt
+                out.delete("1.0", "end")
+                out.insert("1.0", txt)
+                out.see("end")
+            if done[0]:
+                btn.configure(state="normal")
+                done[0] = False
+            d.after(300, poll)
+
+        btn = tk.Button(d, text="모두 페어링", font=("맑은 고딕", 11, "bold"), width=14, command=start)
+        btn.grid(row=3, column=0, columnspan=2, pady=(8, 0))
+        d.bind("<Return>", lambda e: start())               # 엔터 = [모두 페어링]
+        d.bind("<KP_Enter>", lambda e: start())
+        (e_pw if e_user.get() else e_user).focus_set()
+        poll()
+
+    def warm_stop_quiet():
+        try:
+            big_close()
+        except Exception:
+            pass
+
+    def update_all():
+        from tkinter import messagebox
+        with lock:
+            ags = [a for a in st["agents"] if a["online"]]
+        can = [a for a in ags if ver_tuple(a.get("ver")) >= ver_tuple(UPDATE_MIN)]
+        if not st["sock"]:
+            messagebox.showwarning("모두 업데이트", "중계에 연결되어 있지 않습니다.", parent=root)
+            return
+        if not messagebox.askyesno("모두 업데이트",
+                                   "집 PC(중계)에 있는 최신 MoonView 를 켜져 있는 게임 PC 에 보내서 바꿉니다.\n"
+                                   "바뀌는 동안 그 PC 칸이 몇 초 꺼졌다가 다시 붙습니다.\n\n"
+                                   "받을 수 있는 PC: %d대\n"
+                                   "옛 버전이라 못 받는 PC: %d대 (이 PC 들은 bat 로 한 번만 직접)\n\n"
+                                   "진행할까요?" % (len(can), len(ags) - len(can)), parent=root):
+            return
+        try:
+            with slock:
+                send_msg(st["sock"], T_UPDATE)
+        except Exception as e:
+            messagebox.showerror("모두 업데이트", "보내지 못했습니다: %r" % e, parent=root)
+            return
+        status.configure(text="업데이트 보내는 중…")
+        hold[0] = time.time() + 15
+
+    def show_update(r):
+        from tkinter import messagebox
+        if r.get("err"):
+            messagebox.showerror("모두 업데이트", r["err"], parent=root)
+            return
+        lines = ["새 버전 %s" % r.get("ver", ""), "",
+                 "보냄 (몇 초 뒤 다시 붙음): %d대" % len(r["sent"]),
+                 "이미 최신: %d대" % len(r["same"]),
+                 "옛 버전이라 못 받음: %d대" % len(r["old"])]
+        if r["old"]:
+            lines += ["", "아래 PC 는 게임PC_업데이트.bat 를 한 번 직접 눌러 주세요:"] + ["  · " + n for n in r["old"]]
+        if r.get("view"):
+            lines += ["", "이 바둑판도 확인을 누르면 새 버전으로 다시 켜집니다."]
+        messagebox.showinfo("모두 업데이트", "\n".join(lines), parent=root)
+
+    tk.Button(bar, text="⬆ 모두 업데이트", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
+              padx=10, command=update_all).pack(side="right", padx=4, pady=2)
+    tk.Button(bar, text="🔗 페어링", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
+              padx=10, command=pair_dialog).pack(side="right", padx=4, pady=2)
+    tk.Button(bar, text="⚙ 환경 설정", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
+              padx=10, command=lambda: settings_dialog("hot")).pack(side="right", padx=4, pady=2)
+    status.pack(side="left", fill="x", expand=True)
+
+    # ── 위 메뉴 (리모트티처럼) ──
+    menubar = tk.Menu(root)
+    m_opt = tk.Menu(menubar, tearoff=0)
+    m_opt.add_command(label="환경 설정 (단축키)…", command=lambda: settings_dialog("hot"))
+    m_opt.add_command(label="PC 배치 설정…", command=lambda: settings_dialog("layout"))
+    m_opt.add_command(label="모니터링 화면 설정…", command=lambda: settings_dialog("mon"))
+    menubar.add_cascade(label="옵션", menu=m_opt)
+    m_view = tk.Menu(menubar, tearoff=0)
+    m_view.add_command(label="메인 리스트", command=lambda: show_tab("list"))
+    m_view.add_command(label="메인 그룹 (바둑판)", command=lambda: show_tab("grid"))
+    menubar.add_cascade(label="보기", menu=m_view)
+    root.config(menu=menubar)
+
+    # ── 탭: 메인 리스트 · 메인 그룹 ──
+    tab_btn = {}
+    for k, t in (("list", "메인 리스트"), ("grid", "메인 그룹"), ("copy", "메인 복사")):
+        tab_btn[k] = tk.Button(tabbar, text=t, font=("맑은 고딕", 10, "bold"), relief="flat", padx=14,
+                               command=lambda k=k: show_tab(k))
+        tab_btn[k].pack(side="left", padx=(4, 0), pady=3)
+
+    def tab_paint():
+        for k, b in tab_btn.items():
+            on = k == "copy" and copy["on"]
+            b.configure(text="메인 복사 ● 켜짐" if on else b._t,
+                        bg="#ff6a00" if k == view["tab"] else ("#16a34a" if on else "#3a3d44"), fg="#fff")
+
+    for _k, _b in tab_btn.items():
+        _b._t = _b.cget("text")
+
+    def show_tab(name):
+        view["tab"] = name
+        tab_paint()
+        for f in (grid, lst_fr, copy_fr):
+            f.pack_forget()
+        if name == "list":
+            lst_fr.pack(fill="both", expand=True, padx=4, pady=4)
+            view["lst_t"] = 0.0
+        elif name == "copy":
+            copy_fr.pack(fill="both", expand=True, padx=4, pady=4)
+            copy_build(True)
+        else:
+            grid.pack(fill="both", expand=True, padx=4, pady=4)
+
+    # ── 메인 복사: 한 PC 화면에서 누르면 체크한 PC 들도 같은 자리를 동시에 누른다 (집 메인 PC 는 빠짐) ──
+    copy = {"on": False, "ids": set(cfg.get("copy_ids") or []), "vars": {}, "sig": None, "down": set()}
+
+    def copy_skip(a):
+        """메인 복사에 넣지 않는 PC — 집 메인 PC(중계)·지금 이 PC."""
+        ad = a.get("addr") or ""
+        return ad and (ad == cfg["hub"] or ad == warm["mine"]) or a["id"].upper() == socket.gethostname().upper()
+
+    def copy_build(force=False):
+        with lock:
+            ags = [a for a in sorted(st["agents"], key=lambda a: (a["no"] or 9999, a["name"])) if not copy_skip(a)]
+        sig = tuple((a["id"], a["name"], a["online"]) for a in ags)
+        if sig == copy["sig"] and not force:
+            return
+        copy["sig"] = sig
+        for w in copy_fr.winfo_children():
+            w.destroy()
+        top = tk.Frame(copy_fr, bg=BG)
+        top.pack(side="top", fill="x", pady=(2, 8))
+        tk.Button(top, text="동시 클릭 끄기" if copy["on"] else "동시 클릭 켜기", font=("맑은 고딕", 11, "bold"),
+                  bg="#ef4444" if copy["on"] else "#16a34a", fg="#fff", relief="flat", padx=16,
+                  command=copy_toggle).pack(side="left", padx=4)
+
+        def all_set(v):
+            copy["ids"] = {a["id"] for a in ags} if v else set()
+            save_cfg_items({"copy_ids": sorted(copy["ids"])})
+            copy_build(True)
+        tk.Button(top, text="모두 체크", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat", padx=10,
+                  command=lambda: all_set(True)).pack(side="left", padx=4)
+        tk.Button(top, text="모두 해제", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat", padx=10,
+                  command=lambda: all_set(False)).pack(side="left", padx=4)
+        tk.Label(top, bg=BG, fg="#c9d1d9", font=("맑은 고딕", 10), justify="left",
+                 text="켜 두면 한 PC 화면(고화질·큰 창)에서 누른 자리를 체크한 PC 들도 똑같이 누릅니다.\n"
+                      "마우스 왼쪽·오른쪽 클릭만 · 집 메인 PC 는 빠집니다 · 게임이 다른 PC 는 체크하지 마세요."
+                 ).pack(side="left", padx=12)
+        box = tk.Frame(copy_fr, bg=BG)
+        box.pack(side="top", fill="both", expand=True)
+        copy["vars"].clear()
+        for i, a in enumerate(ags):
+            v = tk.BooleanVar(value=a["id"] in copy["ids"])
+
+            def changed(aid=a["id"], var=v):
+                (copy["ids"].add if var.get() else copy["ids"].discard)(aid)
+                save_cfg_items({"copy_ids": sorted(copy["ids"])})
+            txt = ("%d " % a["no"] if a["no"] else "") + a["name"] + ("" if a["online"] else "  (끊김)")
+            tk.Checkbutton(box, text=txt, variable=v, command=changed, bg=BG, fg="#fff" if a["online"] else "#888",
+                           selectcolor="#1f6feb", activebackground=BG, activeforeground="#fff", anchor="w",
+                           font=("맑은 고딕", 10)).grid(row=i // 4, column=i % 4, sticky="w", padx=10, pady=3)
+            copy["vars"][a["id"]] = v
+
+    def copy_toggle():
+        copy["on"] = not copy["on"]
+        copy["down"].clear()
+        (tap.start if copy["on"] else tap.stop)()
+        log("메인 복사", "켬" if copy["on"] else "끔", len(copy_targets()))
+        tab_paint()
+        copy_build(True)
+
+    def copy_targets():
+        with lock:
+            return [a["id"] for a in st["agents"] if a["online"] and a["id"] in copy["ids"] and not copy_skip(a)]
+
+    def send_ev(aid, ev):
+        s = st["sock"]
+        if not s:
+            return
+        try:
+            with slock:
+                send_msg(s, T_INPUT, json.dumps(dict(ev, id=aid)).encode("utf-8"))
+        except Exception:
+            pass
+
+    def copy_send(src, t, b, x, y):
+        """src PC 에서 누른 것을 체크한 다른 PC 들에도 (같은 화면 비율 자리)."""
+        if t == "d":
+            copy["down"].add(b)
+        elif b in copy["down"]:
+            copy["down"].discard(b)
+        else:
+            return
+        x, y = round(min(1.0, max(0.0, x)), 5), round(min(1.0, max(0.0, y)), 5)
+        for tid in copy_targets():
+            if tid != src:
+                send_ev(tid, {"t": t, "b": b, "x": x, "y": y})
+
+    def copy_click(wp, x, y):
+        """고화질(Moonlight) 화면에서 누른 클릭 — 그 영상 안의 비율 자리로 바꿔 다른 PC 들에."""
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        b, t = (1 if wp in (0x201, 0x202) else 3), ("d" if wp in (0x201, 0x204) else "u")
+        if t == "d":
+            fg = u.GetForegroundWindow()
+            p = wintypes.DWORD()
+            u.GetWindowThreadProcessId(fg, ctypes.byref(p))
+            addr = next((a for a, pid in opened.items() if pid == p.value), None)
+            sw = addr and MoonKeys.stream_window(p.value)
+            hit = u.GetAncestor(u.WindowFromPoint(wintypes.POINT(x, y)), 2)
+            if not sw or hit != sw:                        # 띠·바둑판 등 다른 창을 누른 것
+                return
+            r, o = wintypes.RECT(), wintypes.POINT(0, 0)
+            u.GetClientRect(sw, ctypes.byref(r))
+            u.ClientToScreen(sw, ctypes.byref(o))
+            vw = min(r.right, r.bottom * 16 / 9)           # Moonlight 는 16:9 영상을 창 가운데에 맞춰 그린다
+            vh = vw * 9 / 16
+            ox, oy = o.x + (r.right - vw) / 2, o.y + (r.bottom - vh) / 2
+            if not vw or not (0 <= (x - ox) / vw <= 1 and 0 <= (y - oy) / vh <= 1):
+                return
+            with lock:
+                src = next((a["id"] for a in st["agents"] if a.get("addr") == addr), None)
+            copy["moon"] = (src, ox, oy, vw, vh)
+        elif not copy.get("moon"):
+            return
+        src, ox, oy, vw, vh = copy["moon"]
+        copy_send(src, t, b, (x - ox) / vw, (y - oy) / vh)
+
+    # ── 메인 리스트: PC 마다 CPU·램·남은 용량·해상도·켜진 시간 ──
+    from tkinter import ttk
+    lsty = ttk.Style(root)
+    lsty.configure("Lst.Treeview", font=("맑은 고딕", 11), rowheight=30)
+    lsty.configure("Lst.Treeview.Heading", font=("맑은 고딕", 11, "bold"))
+    LCOLS = (("upd", "업데이트", 125), ("no", "번호", 50), ("name", "설정이름", 440), ("addr", "접속 아이피", 125),
+             ("cpu_nm", "CPU", 160), ("cpu", "CPU 사용량", 100), ("gpu_nm", "그래픽카드", 200), ("gpu", "GPU 사용량", 100),
+             ("mb_nm", "메인보드", 230),
+             ("disk", "Hdd 남은용량", 112), ("ram", "램 사용량", 118),
+             ("res", "해상도", 160), ("up", "컴퓨터 동작시간", 128), ("ver", "버전", 110), ("state", "상태", 55))
+    ltv = ttk.Treeview(lst_fr, columns=[c for c, _, _ in LCOLS], show="headings", style="Lst.Treeview",
+                       selectmode="browse")
+    for c, t, w in LCOLS:
+        ltv.heading(c, text=t)
+        ltv.column(c, width=w, anchor="w" if c == "name" else "center", stretch=False)   # 칸이 화면 끝까지 늘어나지 않게
+    lsb = ttk.Scrollbar(lst_fr, orient="vertical", command=ltv.yview)
+    ltv.configure(yscrollcommand=lsb.set)
+    lsb.pack(side="right", fill="y")
+    ltv.pack(fill="both", expand=True)
+    ltv.tag_configure("off", foreground="#999")
+    ltv.tag_configure("need", background="#c8f7c5", foreground="#0a6b1f")   # 업데이트가 필요한 PC — 초록
+
+    def uptime_txt(sec):
+        dd, hh, mm = sec // 86400, sec % 86400 // 3600, sec % 3600 // 60
+        return ("%d일 %d시간" % (dd, hh)) if dd else ("%d시간 %d분" % (hh, mm))
+
+    def refresh_list():
+        with lock:
+            ags = sorted(st["agents"], key=lambda a: (a["no"] or 9999, a["name"]))
+            stats = dict(st.get("stats") or {})
+        keep = set()
+        for a in ags:
+            x = stats.get(a["id"]) or {}
+            res = x.get("res")
+            need = a["online"] and ver_tuple(a.get("ver")) < ver_tuple(AGENT_VER)   # 게임 PC 쪽 코드가 옛 것
+            vals = ("⬆ 업데이트 필요" if need else ("최신" if a["online"] else ""),
+                    "%s번" % a["no"] if a["no"] else "", "  " + a["name"], a.get("addr", ""),
+                    x.get("cpu_nm", ""), "%d%%" % x["cpu"] if "cpu" in x else "",
+                    x.get("gpu_nm", ""), "%d%%" % x["g_use"] if "g_use" in x else "", x.get("mb_nm", ""),
+                    "%d GB" % x["disk_gb"] if "disk_gb" in x else "",
+                    "%d%% / %dGB" % (x["ram"], x.get("ram_gb", 0)) if "ram" in x else "",
+                    ("%d * %d" % tuple(res) + (" (%d%%)" % x["scale"] if x.get("scale", 100) != 100 else "")) if res else "",
+                    uptime_txt(int(x["up"])) if "up" in x else "",
+                    a.get("ver", ""), "접속" if a["online"] else "끊김")
+            keep.add(a["id"])
+            tags = ("need",) if need else (() if a["online"] else ("off",))
+            if ltv.exists(a["id"]):
+                ltv.item(a["id"], values=vals, tags=tags)
+            else:
+                ltv.insert("", "end", iid=a["id"], values=vals, tags=tags)
+        for k in ltv.get_children():
+            if k not in keep:
+                ltv.delete(k)
+        for i, a in enumerate(ags):                          # 순서도 번호대로
+            ltv.move(a["id"], "", i)
+
+    def update_one(aid):
+        from tkinter import messagebox
+        with lock:
+            a = next((x for x in st["agents"] if x["id"] == aid), None)
+        if not a or not a["online"]:
+            return
+        if ver_tuple(a.get("ver")) < ver_tuple(UPDATE_MIN):
+            messagebox.showwarning("업데이트", "%s 는 옛 버전이라 여기서 못 바꿉니다.\n그 PC 에서 업데이트 한 줄을 한 번 실행해 주세요."
+                                   % a["name"], parent=root)
+            return
+        if not st["sock"] or not messagebox.askyesno(
+                "업데이트", "%s 만 최신 MoonView 로 바꿀까요?\n(몇 초 꺼졌다가 다시 붙습니다)" % a["name"], parent=root):
+            return
+        try:
+            with slock:
+                send_msg(st["sock"], T_UPDATE, json.dumps({"ids": [aid]}).encode("utf-8"))
+            status.configure(text="%s 업데이트 보내는 중…" % a["name"])
+            hold[0] = time.time() + 10
+        except Exception as e:
+            messagebox.showerror("업데이트", "보내지 못했습니다: %r" % e, parent=root)
+
+    def lst_click(e):
+        row, col = ltv.identify_row(e.y), ltv.identify_column(e.x)
+        if row:
+            select(row)
+            if col == "#1" and str(ltv.set(row, "upd")).startswith("⬆"):   # 업데이트가 필요한 줄만
+                root.after(0, lambda: update_one(row))
+
+    ltv.bind("<ButtonRelease-1>", lst_click)
+    ltv.bind("<Double-Button-1>", lambda e: ltv.identify_column(e.x) != "#1" and ltv.identify_row(e.y)
+             and zoom(ltv.identify_row(e.y)))
+
+    # ── 단축키: 바둑판 · 1:1 일반 창 · Moonlight 화면 어디서든 ──
+    hot_held = set()
+
+    def ordered():
+        with lock:
+            return [a for a in sorted(st["agents"], key=lambda a: (a["no"] or 9999, a["name"])) if a["online"]]
+
+    def moon_front():
+        """맨 앞 창이 바둑판이 띄운 Moonlight 면 (pid, 그 PC 번호이름)."""
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        p = wintypes.DWORD()
+        u.GetWindowThreadProcessId(u.GetForegroundWindow(), ctypes.byref(p))
+        addr = next((a for a, pid in opened.items() if pid == p.value), None)
+        with lock:
+            ag = next((x for x in st["agents"] if addr and x.get("addr") == addr), None)
+        return p.value, (ag or {}).get("id")
+
+    def moon_hide(pid):
+        moon_rect(MoonKeys.stream_window(pid))             # 옮겨 둔 자리 기억 — 다음 PC 도 거기에
+        moon_away(pid)
+
+    def moon_away(pid):
+        """그 PC 의 Moonlight 를 끊지 않고 치운다. 화면 창은 최소화하지 않고 화면 밖에 둔다 —
+        최소화하면 영상을 소화 못 해 '새 화면 기다림'이 쌓여 다시 꺼낼 때 한동안 멈춘 화면이 보이고
+        (그때 누르면 엉뚱한 곳이 눌림), 화면 밖에 두면 계속 받아 그려서 꺼내는 순간 바로 살아 있다."""
+        import ctypes
+        u = ctypes.windll.user32
+        sw = MoonKeys.stream_window(pid)
+        for h, _ in MoonKeys.windows(pid):
+            if h == sw and moon_park(h):
+                continue
+            if u.IsWindowVisible(h) and not u.IsIconic(h):
+                MoonKeys.no_anim(h)
+                u.ShowWindowAsync(h, 7)                    # 화면 밖에 둘 수 없으면 예전처럼 내려 둔다
+
+    def moon_unmin(h):
+        """최소화된 Moonlight 를 앞으로 빼앗지 않고, 맨 뒤 순서로 '지금 보던 창 자리'에 되살린다.
+        (윈도우는 되살릴 때 화면 밖 자리를 화면 안으로 끌어오므로, 보던 창 바로 뒤에 깔아 안 보이게 한 다음 치운다.)
+        최소화된 Moonlight 는 영상을 소화 못 해 1초에 서너 번 '화면 통째로 다시'를 요청하고,
+        그 큰 화면이 같은 곳 회선을 흔들어 보고 있는 PC 화면까지 흐려졌다 멈췄다 한다 — 그래서 최소화로 두지 않는다."""
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+
+        class WP(ctypes.Structure):
+            _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("showCmd", wintypes.UINT),
+                        ("ptMin", wintypes.POINT), ("ptMax", wintypes.POINT), ("rc", wintypes.RECT)]
+
+        class MI(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                        ("dwFlags", wintypes.DWORD)]
+        wp = WP()
+        wp.length = ctypes.sizeof(WP)
+        if not u.GetWindowPlacement(h, ctypes.byref(wp)):
+            return False
+        last = moon_geo.get("last")
+        if last:                                           # 보던 창 자리 (작업 영역 기준이라 그만큼 뺀다)
+            x, y, w, hh = last
+            ox = oy = 0
+            u.MonitorFromPoint.restype = ctypes.c_void_p
+            m = u.MonitorFromPoint(wintypes.POINT(x + w // 2, y + hh // 2), 2)
+            mi = MI()
+            mi.cbSize = ctypes.sizeof(MI)
+            if m and u.GetMonitorInfoW(ctypes.c_void_p(m), ctypes.byref(mi)):
+                ox, oy = mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top
+            wp.rc = wintypes.RECT(x - ox, y - oy, x - ox + w, y - oy + hh)
+        MoonKeys.no_anim(h)
+        u.SetWindowPos(h, 1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)   # 맨 뒤로 먼저
+        wp.showCmd, wp.flags = 4, 0                        # SW_SHOWNOACTIVATE
+        u.SetWindowPlacement(h, ctypes.byref(wp))
+        u.SetWindowPos(h, 1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+        return not u.IsIconic(h)
+
+    park_fail = set()                                      # 화면 밖에 못 둔 창 — 다시 꺼냈다 내렸다 반복하면 깜박이므로 그만 시도
+
+    def moon_park(h):
+        """창을 같은 크기 그대로 지금 모니터 바로 아래(화면 밖)로. 됐으면 True."""
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+
+        class MI(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                        ("dwFlags", wintypes.DWORD)]
+        r = wintypes.RECT()
+        if not h or not u.IsWindowVisible(h) or h in park_fail:
+            return False
+        if u.IsIconic(h):                                  # 최소화돼 있으면 꺼낸 다음 치운다 — 꺼내는 0.2초 동안 보던 자리에 펼쳐져
+            ex0 = u.GetWindowLongW(h, -20)                 # 깜박였으므로 (12-11 실측) 그동안은 완전 투명으로 (화면 변화 0 · 영상 이상 없음 확인)
+            u.SetWindowLongW(h, -20, ex0 | 0x80000)        # WS_EX_LAYERED
+            u.SetLayeredWindowAttributes(h, 0, 0, 2)
+            try:
+                if not moon_unmin(h):
+                    park_fail.add(h)
+                    return False
+                return moon_park(h)                        # 이제 최소화 아님 — 화면 밖으로
+            finally:
+                u.SetWindowLongW(h, -20, ex0)
+        if not u.GetWindowRect(h, ctypes.byref(r)):
+            return False
+        u.MonitorFromRect.restype = ctypes.c_void_p
+        def shape(r):                                      # 전체 화면이면 숨겨 둘 때 미리 테두리 떼고 보일 모니터 크기로 — 보이는 순간
+            if not cfg.get("moon_full", True):             # 크기가 바뀌면 Moonlight 가 화면을 새로 만들며 한 번 더 깜박인다
+                return r, 0x0001, 0
+            lm = moon_geo.get("last")
+            mr = mon_rect_at(lm[0] + lm[2] // 2, lm[1] + lm[3] // 2) if lm else None
+            if not mr:
+                return r, 0x0001, 0
+            framed = 0x0020 if moon_borderless(h, True) else 0
+            if framed or (r.right - r.left, r.bottom - r.top) != (mr[2], mr[3]):
+                return wintypes.RECT(r.left, r.top, r.left + mr[2], r.top + mr[3]), 0, framed
+            return r, 0x0001, framed
+
+        if not u.MonitorFromRect(ctypes.byref(r), 0):      # 이미 어느 모니터에도 안 걸침 (화면 밖)
+            r2, sz, framed = shape(r)
+            if not sz or framed:                           # 제자리에서 모양만
+                u.SetWindowPos(h, 1, 0, 0, r2.right - r2.left, r2.bottom - r2.top, 0x0002 | 0x0010 | sz | framed)
+            return True
+        m = u.MonitorFromRect(ctypes.byref(r), 2)
+        mi = MI()
+        mi.cbSize = ctypes.sizeof(MI)
+        if not m or not u.GetMonitorInfoW(ctypes.c_void_p(m), ctypes.byref(mi)):
+            return False
+        r, sz, framed = shape(r)
+        y = mi.rcMonitor.bottom + 60
+        t = wintypes.RECT(r.left, y, r.right, y + r.bottom - r.top)
+        if u.MonitorFromRect(ctypes.byref(t), 0):          # 그 아래에 다른 모니터가 있으면 (회사처럼 위아래 배치) — 모든 모니터보다 아래로
+            y = u.GetSystemMetrics(77) + u.GetSystemMetrics(79) + 60   # 가상 화면 위 + 높이
+            t = wintypes.RECT(r.left, y, r.right, y + r.bottom - r.top)
+            if u.MonitorFromRect(ctypes.byref(t), 0):
+                park_fail.add(h)
+                log("고화질 창을 화면 밖에 못 둠 — 내려 둠")
+                return False
+        MoonKeys.no_anim(h)
+        ok = bool(u.SetWindowPos(h, 1, r.left, y, r.right - r.left, r.bottom - r.top, sz | framed | 0x0010))   # 맨 뒤 · (크기) · 앞으로 안 뺏음
+        if ok and u.GetForegroundWindow() == h:            # 화면 밖 창이 키보드를 계속 잡고 있지 않게 바둑판을 앞으로
+            try:
+                MoonKeys.force_front(int(root.wm_frame(), 16))
+            except Exception:
+                pass
+        return ok
+
+    def hot(acts, ctx):
+        """단축키 하나 처리. ctx: board(바둑판) · big(1:1 일반 창) · moon(1:1 Moonlight 화면)."""
+        order = ["open", "prev", "next", "first", "file"] if ctx == "board" else \
+            ["close", "prev", "next", "first", "max", "zoom", "mouse", "minimize", "file"]
+        act = next((a for a in order if a in acts), None)
+        if not act:
+            return
+        mpid, cur = moon_front() if ctx == "moon" else (None, big["aid"] if ctx == "big" and big["win"] else sel[0])
+        if act == "open":
+            if ctx == "board":                             # 바둑판 위에 마우스가 있으면 ` = 바둑판 최소화 (급히 가릴 때 ` 두 번: 1:1 닫기 → 바둑판 내리기)
+                try:
+                    x, y = root.winfo_pointerxy()
+                    rx, ry = root.winfo_rootx(), root.winfo_rooty()
+                    if rx <= x < rx + root.winfo_width() and ry - 40 <= y < ry + root.winfo_height():
+                        root.iconify()
+                        return
+                except Exception:
+                    pass
+            if sel[0]:
+                zoom(sel[0])
+        elif act in ("prev", "next", "first"):
+            ids = [a["id"] for a in ordered()]
+            if not ids:
+                return
+            if act == "first":
+                t = ids[0]
+            else:
+                warm["dir"] = 1 if act == "next" else -1   # 미리 연결은 이 방향으로
+                i = ids.index(cur) if cur in ids else (-1 if act == "next" else 0)
+                t = ids[(i + (1 if act == "next" else -1)) % len(ids)]
+            select(t)
+            if ctx != "board":
+                zoom(t)
+                if big["win"]:                             # 일반 창으로 열렸으면 그 창을 맨 앞으로 (키가 바로 먹게)
+                    big["win"].update_idletasks()
+                    MoonKeys.force_front(int(big["win"].wm_frame(), 16))
+                    big["lbl"].focus_force()
+                if ctx == "moon" and mpid and opened.get(next((x.get("addr") for x in ordered() if x["id"] == t), "")) != mpid:
+                    root.after(30, lambda: None if zw["wait"] else moon_hide(mpid))   # 새 화면이 앞에 뜬 다음 앞 화면을 내린다 (새 화면을 기다리는 중이면 그대로 두어 빈 화면이 안 보이게 — 새 화면이 뜰 때 치움)
+        elif act == "close":
+            if ctx == "big":
+                big_close()
+            elif mpid:
+                moon_hide(mpid)
+            root.after(80, lambda: (MoonKeys.force_front(int(root.wm_frame(), 16)), root.focus_force()))
+        elif act == "max":
+            if ctx == "big":
+                w = big["win"]
+                if cfg.get("moon_full", True) or big.get("full"):   # 모니터 전체 ↔ 보통
+                    on = not big.get("full")
+                    big_full(w, on)                        # 이번 창만 — 다음에 열 때는 언제나 모니터 전체
+                else:
+                    w.state("normal" if w.state() == "zoomed" else "zoomed")
+            else:                                          # 고화질: 보통 창 최대화 ↔ 원래 크기 (Moonlight 전체 화면(Ctrl+Alt+Shift+X)은 마우스를 창 안에 가둬서 안 씀)
+                import ctypes
+                u = ctypes.windll.user32
+                h = MoonKeys.stream_window(mpid) if mpid else None
+                if h:
+                    from ctypes import wintypes
+                    MoonKeys.no_anim(h)
+                    r = wintypes.RECT()
+                    u.GetWindowRect(h, ctypes.byref(r))
+                    full = not (u.GetWindowLongW(h, -16) & 0x00C00000)   # 지금 테두리 없는 전체 화면인지
+                    cfg["moon_full"] = not full                    # 다음에 여는 PC 도 같은 방식으로
+                    save_cfg_items({"moon_full": cfg["moon_full"]})
+                    if not full:
+                        moon_place(h, r.left, r.top, r.right - r.left, r.bottom - r.top)
+                    else:                                          # 보통 창: 그 모니터 가운데 80% 크기
+                        moon_borderless(h, False)
+                        mr = mon_rect_at((r.left + r.right) // 2, (r.top + r.bottom) // 2) or (r.left, r.top, r.right - r.left, r.bottom - r.top)
+                        w2, h2 = int(mr[2] * 0.8), int(mr[3] * 0.8)
+                        u.SetWindowPos(h, 0, mr[0] + (mr[2] - w2) // 2, mr[1] + (mr[3] - h2) // 2, w2, h2, 0x0010 | 0x0020 | 0x0040)
+                    try:
+                        tbar_tab(h, True)                          # 전체 화면 표시도 같이 (보통 창이면 작업 표시줄이 다시 위로)
+                        tbar["st"][h] = True
+                    except Exception:
+                        pass
+                    moon_rect(h)
+                    MoonKeys.force_front(h)
+        elif act == "zoom" and ctx == "big" and big["ctl"]:
+            toggle_crop()
+        elif act == "mouse" and ctx == "moon":
+            threading.Thread(target=MoonKeys.send, args=(0x5A,), daemon=True).start()       # Ctrl+Alt+Shift+Z
+        elif act == "file":                                # ⇆ 파일 주고받기 — 지금 보는(고른) PC 와
+            if cur:
+                file_window(cur)
+        elif act == "minimize":
+            if ctx == "big":
+                big["win"].iconify()
+            elif mpid:
+                moon_hide(mpid)
+
+    def board_key(e, down):
+        vk = e.keycode
+        if not down:
+            hot_held.discard(vk)
+            return
+        if cfg.get("hotkeys_off") or vk in hot_held or vk in MOD_KEYS:
+            return
+        acts = hk_find(hk, vk, cur_mods())
+        if acts:
+            hot_held.add(vk)
+            hot(acts, "board")
+            return "break"
+
+    # ── 1:1 창 위 단추 띠 (리모트티처럼 · 유리 느낌 둥근 띠 + 말풍선 설명) ──
+    # 띠는 그림 한 장(그림자·둥근 모서리까지)을 윈도우가 그대로 겹쳐 그리게 한다 (UpdateLayeredWindow).
+    TB_BTNS = (("zoom", "클라 하나만 크게 ↔ 전체 화면"), ("file", "파일 주고받기 (이 PC ↔ 그 PC)"), ("max", "최대화 ↔ 원래 크기"), ("close", "1:1 창 닫기"),
+               ("hide", "메뉴 숨기기"), None, ("first", "처음 PC 로"), ("prev", "이전 PC 로"), ("next", "다음 PC 로"))
+    TB_MINI = (("show", "메뉴 보이기"), ("max", "최대화 ↔ 원래 크기"))   # 메뉴를 숨겼을 때 남는 작은 띠
+    TB_TINT = {"file": ((253, 186, 116), (234, 88, 12)), "close": ((255, 128, 128), (239, 68, 68)), "prev": ((125, 185, 255), (37, 99, 235)),
+               "next": ((110, 231, 160), (22, 163, 74)), "first": ((125, 185, 255), (37, 99, 235))}
+    tb = {"win": None, "tip": None, "t": 0.0, "ctx": None, "shown": None, "name": "", "no": 0,
+          "hover": None, "down": None, "hits": [], "cache": {}, "tipc": {}, "tipkey": None, "alpha": 255,
+          "mini": bool(cfg.get("tb_mini")),
+          "pos": None, "drag": None, "last": None, "base": None,
+          "rel": tuple(cfg["tb_rel"]) if cfg.get("tb_rel") else None}   # 띠 자리 = 창 위 가운데 기준 (가로, 세로) 차이 — 창이 어느 모니터에 있든 따라간다
+
+    def tb_font(sz, bold=True):
+        from PIL import ImageFont
+        for f in (("malgunbd.ttf" if bold else "malgun.ttf"), "malgun.ttf", "segoeuib.ttf", "arial.ttf"):
+            try:
+                return ImageFont.truetype(f, sz)
+            except Exception:
+                pass
+        return ImageFont.load_default()
+
+    def tb_yoff():
+        """띠 그림 위쪽의 투명한 그림자 여백(M=12) — 그만큼 위로 올려 띠가 창 맨 위에 딱 붙게 (12-13 사용자 '여백 남기지 말고')."""
+        return int(12 * tb_scale() * float(cfg.get("tb_size", 0.62)))
+
+    def tb_scale():
+        try:
+            return max(1.0, root.winfo_fpixels("1i") / 96.0)
+        except Exception:
+            return 1.0
+
+    def tb_icon(dr, act, x, y, k, col):
+        """단추 그림 (32칸 기준 좌표를 k 배로)."""
+        P = lambda px, py: (x + px * k, y + py * k)
+        wd = lambda v: max(1, int(round(v * k)))
+        if act == "zoom":
+            dr.ellipse([P(7.5, 7.5), P(19.5, 19.5)], outline=col, width=wd(2.6))
+            dr.line([P(18, 18), P(24.5, 24.5)], fill=col, width=wd(3.6))
+            dr.ellipse([P(22.7, 22.7), P(26.3, 26.3)], fill=col)
+        elif act == "max":
+            for cx, cy, sx, sy in ((8, 8, 1, 1), (24, 8, -1, 1), (8, 24, 1, -1), (24, 24, -1, -1)):
+                dr.line([P(cx, cy + 6 * sy), P(cx, cy), P(cx + 6 * sx, cy)], fill=col, width=wd(2.6), joint="curve")
+                dr.line([P(cx, cy), P(cx + 4.5 * sx, cy + 4.5 * sy)], fill=col, width=wd(2.2))
+        elif act == "file":                                # ⇆ 위는 오른쪽, 아래는 왼쪽
+            for yy, s_ in ((11.5, 1), (20.5, -1)):
+                xa, xb = (8, 24) if s_ == 1 else (24, 8)
+                dr.line([P(xa, yy), P(xb, yy)], fill=col, width=wd(2.8))
+                dr.line([P(xb - 4.5 * s_, yy - 4.5), P(xb, yy), P(xb - 4.5 * s_, yy + 4.5)], fill=col, width=wd(2.8),
+                        joint="curve")
+        elif act in ("hide", "show"):                      # 겹 꺾쇠 (위로 접기 / 아래로 펴기)
+            for oy in (0, 6):
+                yy = (lambda v: v + oy) if act == "hide" else (lambda v: 32 - v - oy)
+                pts = [P(10, yy(16)), P(16, yy(10)), P(22, yy(16))]
+                dr.line(pts, fill=col, width=wd(2.8), joint="curve")
+                for px, py in pts[::2]:
+                    r = 1.4 * k
+                    dr.ellipse([px - r, py - r, px + r, py + r], fill=col)
+        elif act == "close":
+            dr.line([P(10, 10), P(22, 22)], fill=col, width=wd(3.2))
+            dr.line([P(22, 10), P(10, 22)], fill=col, width=wd(3.2))
+        elif act == "first":
+            dr.rounded_rectangle([P(8.5, 9), P(11.5, 23)], radius=1.2 * k, fill=col)
+            dr.polygon([P(24, 9), P(24, 23), P(13.5, 16)], fill=col)
+        elif act in ("prev", "next"):
+            s = 1 if act == "next" else -1
+            X = lambda v: 16 + (v - 16) * s
+            dr.line([P(X(8.5), 16), P(X(22), 16)], fill=col, width=wd(3.2))
+            dr.line([P(X(16.5), 9.5), P(X(23), 16), P(X(16.5), 22.5)], fill=col, width=wd(3.2), joint="curve")
+            for px, py in ((X(8.5), 16), (X(23), 16), (X(16.5), 9.5), (X(16.5), 22.5)):
+                r = 1.6 * k
+                dr.ellipse([px * k + x - r, py * k + y - r, px * k + x + r, py * k + y + r], fill=col)
+
+    def tb_render(no, name, hover, down):
+        """띠 그림 한 장과 단추 자리들을 만든다 (같은 상태면 저장해 둔 것)."""
+        mini = tb["mini"]
+        btns = TB_MINI if mini else TB_BTNS
+        if mini:
+            no, name = 0, ""
+        key = (no, name, hover, down, mini)
+        if key in tb["cache"]:
+            return tb["cache"][key]
+        from PIL import Image, ImageDraw, ImageFilter
+        d, SS = tb_scale() * float(cfg.get("tb_size", 0.62)), 3   # 리모트티처럼 작게 (1 = 예전 크기)
+        k = d * SS
+        M, PAD, BS, GAP, SEP = 12, 6, 34, 3, 13             # 그림자 여백 · 안쪽 여백 · 단추 · 사이 · 칸막이
+        fnt_no, fnt = tb_font(int(11 * k)), tb_font(int(12 * k))
+        meas = ImageDraw.Draw(Image.new("L", (1, 1)))
+        label = ""                                         # 이름 글씨는 안 쓴다 — 띠 크기가 PC 마다 같아야 단추 자리가 안 바뀐다
+        tw = 0
+        badge = ("%d" % no) if no else ""
+        bw = max(22, meas.textlength(max(badge, "88", key=len), font=fnt_no) / k + 12) if badge else 0
+        name_w = 0 if mini else (bw + 7 if bw else 0) + tw + 14
+        btn_w = sum(SEP if b is None else BS + GAP for b in btns) - GAP
+        W, H = M * 2 + PAD + (2 if mini else 8) + name_w + btn_w + PAD + (2 if mini else 4), M * 2 + PAD * 2 + BS
+        im = Image.new("RGBA", (int(W * k), int(H * k)), (0, 0, 0, 0))
+        # 그림자
+        sh = Image.new("RGBA", im.size, (0, 0, 0, 0))
+        ImageDraw.Draw(sh).rounded_rectangle([M * k, (M + 2.5) * k, (W - M) * k, (H - M + 2.5) * k],
+                                             radius=(H / 2 - M) * k, fill=(0, 0, 0, 150))
+        im.alpha_composite(sh.filter(ImageFilter.GaussianBlur(6 * k)))
+        # 띠 바탕: 위가 조금 밝은 어두운 유리
+        x0, y0, x1, y1 = M * k, M * k, (W - M) * k, (H - M) * k
+        rad = (H / 2 - M) * k
+        grad = Image.new("RGBA", im.size)
+        gd = ImageDraw.Draw(grad)
+        for yy in range(int(y0), int(y1) + 1):
+            t = (yy - y0) / max(1, y1 - y0)
+            gd.line([(x0, yy), (x1, yy)], fill=(int(58 - 26 * t), int(63 - 28 * t), int(76 - 31 * t), 242))
+        mask = Image.new("L", im.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle([x0, y0, x1, y1], radius=rad, fill=255)
+        im.paste(grad, (0, 0), mask)
+        dr = ImageDraw.Draw(im)
+        ov = Image.new("RGBA", im.size, (0, 0, 0, 0))     # 반투명 선·반짝임은 따로 그려 겹친다 (바로 그리면 구멍이 남)
+        do = ImageDraw.Draw(ov)
+        do.rounded_rectangle([x0, y0, x1, y1], radius=rad, outline=(255, 255, 255, 46), width=max(1, int(k)))
+        do.rounded_rectangle([x0 + 3 * k, y0 + 1.5 * k, x1 - 3 * k, y0 + (H / 2 - M) * k], radius=rad,
+                             fill=(255, 255, 255, 12))    # 위쪽 반짝임
+        # PC 번호 · 이름
+        cx = M + PAD + (2 if mini else 8)
+        cy = H / 2
+        if badge:
+            bx0, by0, bx1, by1 = cx * k, (cy - 11) * k, (cx + bw) * k, (cy + 11) * k
+            bg = Image.new("RGBA", im.size)
+            bgd = ImageDraw.Draw(bg)
+            for xx in range(int(bx0), int(bx1) + 1):
+                t = (xx - bx0) / max(1, bx1 - bx0)
+                bgd.line([(xx, by0), (xx, by1)], fill=(int(124 - 65 * t), int(92 + 38 * t), int(250 - 4 * t), 255))
+            bm = Image.new("L", im.size, 0)
+            ImageDraw.Draw(bm).rounded_rectangle([bx0, by0, bx1, by1], radius=11 * k, fill=255)
+            im.paste(bg, (0, 0), bm)
+            dr.text(((bx0 + bx1) / 2, (by0 + by1) / 2), badge, font=fnt_no, fill=(255, 255, 255, 255), anchor="mm")
+            cx += bw + 7
+        if label:
+            dr.text((cx * k, cy * k), label, font=fnt, fill=(241, 245, 249, 255), anchor="lm")
+        if not mini:
+            cx += tw + 14
+            do.line([((cx - 7) * k, (cy - 11) * k), ((cx - 7) * k, (cy + 11) * k)], fill=(255, 255, 255, 34),
+                    width=max(1, int(k)))
+        # 단추들
+        hits = []
+        by = M + PAD
+        for b in btns:
+            if b is None:
+                do.line([((cx + SEP / 2 - GAP / 2) * k, (cy - 11) * k), ((cx + SEP / 2 - GAP / 2) * k, (cy + 11) * k)],
+                        fill=(255, 255, 255, 34), width=max(1, int(k)))
+                cx += SEP
+                continue
+            act = b[0]
+            light, deep = TB_TINT.get(act, ((232, 236, 243), (71, 85, 105)))
+            col = light + (255,)
+            off = 0.8 if down == act else 0
+            if hover == act:
+                hb = Image.new("RGBA", im.size)
+                hd = ImageDraw.Draw(hb)
+                for yy in range(int(by * k), int((by + BS) * k) + 1):
+                    t = (yy - by * k) / (BS * k)
+                    c2 = tuple(int(v * (1.18 - 0.3 * t)) if v * (1.18 - 0.3 * t) < 255 else 255 for v in deep)
+                    hd.line([(cx * k, yy), ((cx + BS) * k, yy)], fill=c2 + (255 if down != act else 215,))
+                hm = Image.new("L", im.size, 0)
+                ImageDraw.Draw(hm).rounded_rectangle([cx * k, (by + off) * k, (cx + BS) * k, (by + BS + off) * k],
+                                                     radius=10 * k, fill=255)
+                im.paste(hb, (0, 0), hm)
+                do.rounded_rectangle([cx * k, (by + off) * k, (cx + BS) * k, (by + BS + off) * k], radius=10 * k,
+                                     outline=(255, 255, 255, 70), width=max(1, int(k)))
+                col = (255, 255, 255, 255)
+            tb_icon(dr, act, (cx + 1) * k, (by + 1 + off) * k, k, col)
+            hits.append((act, b[1], int(cx * d), int(by * d), int((cx + BS) * d), int((by + BS) * d)))
+            cx += BS + GAP
+        im.alpha_composite(ov)
+        out = im.resize((int(W * d), int(H * d)), Image.LANCZOS)
+        if len(tb["cache"]) > 200:
+            tb["cache"].clear()
+        tb["cache"][key] = (out, hits)
+        if hover is None and down is None:                 # 마우스를 올릴 때마다 그 자리에서 그리면 바쁜 집 PC 에선 한참 걸렸다 (12-13 '상단바 반응 느림')
+            todo = [(no, name, a, dn, mini) for b in btns if b for a in (b[0],) for dn in (None, b[0])]
+            def pre(i=0):
+                if i < len(todo) and todo[i] not in tb["cache"]:
+                    tb_render(*todo[i][:4])
+                if i + 1 < len(todo):
+                    root.after(15, lambda: pre(i + 1))
+            root.after(30, pre)
+        return out, hits
+
+    def tb_tip_render(text, keyname):
+        from PIL import Image, ImageDraw, ImageFilter
+        d, SS = tb_scale(), 3
+        k = d * SS
+        fnt, fk = tb_font(int(12 * k)), tb_font(int(10.5 * k))
+        meas = ImageDraw.Draw(Image.new("L", (1, 1)))
+        tw = meas.textlength(text, font=fnt) / k
+        kw = meas.textlength(keyname, font=fk) / k + 14 if keyname else 0
+        M, AR = 10, 7                                      # 그림자 여백 · 꼭지 높이
+        W, H = M * 2 + 14 + tw + (kw + 9 if kw else 0) + 14, M * 2 + AR + 32
+        im = Image.new("RGBA", (int(W * k), int(H * k)), (0, 0, 0, 0))
+        x0, y0, x1, y1 = M * k, (M + AR) * k, (W - M) * k, (H - M) * k
+        ax = W / 2 * k
+        shape = lambda dd, f: (dd.rounded_rectangle([x0, y0, x1, y1], radius=10 * k, fill=f),
+                               dd.polygon([(ax - AR * k, y0 + 1), (ax, M * k), (ax + AR * k, y0 + 1)], fill=f))
+        sh = Image.new("RGBA", im.size, (0, 0, 0, 0))
+        shape(ImageDraw.Draw(sh), (0, 0, 0, 120))
+        sh = sh.filter(ImageFilter.GaussianBlur(4 * k))
+        im.alpha_composite(sh, (0, int(2 * k)))
+        dr = ImageDraw.Draw(im)
+        shape(dr, (252, 252, 254, 255))
+        cy = (y0 + y1) / 2
+        dr.text((x0 + 14 * k, cy), text, font=fnt, fill=(30, 41, 59, 255), anchor="lm")
+        if keyname:                                        # 키 모양 작은 상자
+            kx0 = x0 + (14 + tw + 9) * k
+            dr.rounded_rectangle([kx0, cy - 10 * k, kx0 + kw * k, cy + 10 * k], radius=5 * k,
+                                 fill=(241, 245, 249, 255), outline=(203, 213, 225, 255), width=max(1, int(k)))
+            dr.line([(kx0 + 4 * k, cy + 9.5 * k), (kx0 + (kw - 4) * k, cy + 9.5 * k)], fill=(203, 213, 225, 255),
+                    width=max(1, int(1.5 * k)))
+            dr.text((kx0 + kw / 2 * k, cy - 0.5 * k), keyname, font=fk, fill=(51, 65, 85, 255), anchor="mm")
+        return im.resize((int(W * d), int(H * d)), Image.LANCZOS)
+
+    def tb_layer(w, im, x, y, alpha=255):
+        """그림 한 장(반투명·그림자 포함)을 그 창 모양 그대로 화면에 올린다."""
+        import ctypes
+        from ctypes import wintypes
+        from PIL import Image, ImageChops
+        u, g = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+        vp = ctypes.c_void_p
+
+        class BIH(ctypes.Structure):
+            _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                        ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long),
+                        ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+
+        class BF(ctypes.Structure):
+            _fields_ = [("op", ctypes.c_ubyte), ("flags", ctypes.c_ubyte), ("alpha", ctypes.c_ubyte), ("fmt", ctypes.c_ubyte)]
+        u.GetDC.restype, u.GetDC.argtypes = vp, [vp]
+        u.ReleaseDC.argtypes = [vp, vp]
+        u.UpdateLayeredWindow.argtypes = [vp, vp, vp, vp, vp, vp, wintypes.DWORD, vp, wintypes.DWORD]
+        g.CreateCompatibleDC.restype, g.CreateCompatibleDC.argtypes = vp, [vp]
+        g.CreateDIBSection.restype, g.CreateDIBSection.argtypes = vp, [vp, vp, wintypes.UINT, vp, vp, wintypes.DWORD]
+        g.SelectObject.restype, g.SelectObject.argtypes = vp, [vp, vp]
+        g.DeleteObject.argtypes = [vp]
+        g.DeleteDC.argtypes = [vp]
+        W, H = im.size
+        r, gg, b, a = im.split()                           # 윈도우는 '미리 곱한' 색을 받는다
+        data = Image.merge("RGBA", (ImageChops.multiply(b, a), ImageChops.multiply(gg, a),
+                                    ImageChops.multiply(r, a), a)).tobytes()
+        hwnd = w._tb_hwnd
+        w.geometry("%dx%d+%d+%d" % (W, H, x, y))
+        sdc = u.GetDC(None)
+        mdc = g.CreateCompatibleDC(sdc)
+        bits = vp()
+        bmp = g.CreateDIBSection(mdc, ctypes.byref(BIH(40, W, -H, 1, 32, 0, 0, 0, 0, 0, 0)), 0, ctypes.byref(bits), None, 0)
+        old = g.SelectObject(mdc, bmp)
+        try:
+            ctypes.memmove(bits, data, len(data))
+            pt, sz, src = wintypes.POINT(x, y), wintypes.SIZE(W, H), wintypes.POINT(0, 0)
+            u.UpdateLayeredWindow(vp(hwnd), sdc, ctypes.byref(pt), ctypes.byref(sz), mdc, ctypes.byref(src), 0,
+                                  ctypes.byref(BF(0, 0, alpha, 1)), 2)
+        finally:
+            g.SelectObject(mdc, old)
+            g.DeleteObject(bmp)
+            g.DeleteDC(mdc)
+            u.ReleaseDC(None, sdc)
+
+    def tb_window():
+        import ctypes
+        w = tk.Toplevel(root, bg="#000")
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.geometry("1x1+-3000+-3000")
+        w.update_idletasks()
+        u = ctypes.windll.user32
+        h = u.GetParent(w.winfo_id()) or w.winfo_id()
+        u.SetWindowLongW(h, -20, u.GetWindowLongW(h, -20) | 0x00080000 | 0x08000000 | 0x80)   # LAYERED·NOACTIVATE·TOOL
+        w._tb_hwnd = h                                     # 숨기기·보이기는 투명 그림으로만 (창을 내렸다 올리면 그림이 안 올라감)
+        return w
+
+    def tb_off(w):
+        from PIL import Image
+        tb_layer(w, Image.new("RGBA", (1, 1), (0, 0, 0, 0)), -3000, -3000)
+
+    def tb_draw(alpha=None):
+        if not tb["shown"]:
+            return
+        if alpha is not None:
+            tb["alpha"] = alpha
+        im, hits = tb_render(tb["no"], tb["name"], tb["hover"], tb["down"])
+        tb["hits"], tb["size"] = hits, im.size
+        tb_layer(tb["win"], im, tb["shown"][0], tb["shown"][1], tb["alpha"])
+
+    def tb_hit(e):
+        return next((h for h in tb["hits"] if h[2] <= e.x < h[4] and h[3] <= e.y < h[5]), None)
+
+    def tb_tip(hit):
+        key = hit and hit[0]
+        if key == tb["tipkey"]:
+            return
+        tb["tipkey"] = key
+        if not hit or not tb["shown"]:                     # 띠가 막 숨은 뒤에 온 마우스 움직임
+            tb["tipkey"] = None
+            tb_off(tb["tip"])
+            return
+        k = (hk.get(hit[0]) or {})
+        kn = k["k"][2] if k.get("k") and k.get("use", True) and not cfg.get("hotkeys_off") else ""
+        tk_ = (hit[1], kn, tb_scale())
+        im = tb["tipc"].get(tk_)
+        if im is None:
+            im = tb["tipc"][tk_] = tb_tip_render(hit[1], kn)
+        bx = tb["shown"][0] + (hit[2] + hit[4]) // 2 - im.size[0] // 2
+        by = tb["shown"][1] + hit[5] + int(2 * tb_scale())
+        tb_layer(tb["tip"], im, bx, by)
+        tb["tip"].attributes("-topmost", True)
+
+    def tb_motion(e):
+        if tb["drag"]:                                     # 빈 곳을 잡고 끄는 중 — 띠만 따라 옮긴다
+            sx, sy, (px, py) = tb["drag"]
+            tb["pos"] = (px + e.x_root - sx, py)           # 좌우로만 (창 안 맨 위에 붙어 있게 — 12-12 사용자 요청)
+            if tb["shown"] and tb.get("size"):
+                tb["shown"] = (tb["pos"][0] - tb["size"][0] // 2, tb["pos"][1] - tb_yoff())
+                tb_draw()
+            return
+        h = tb_hit(e)
+        act = h and h[0]
+        if act != tb["hover"]:
+            tb["hover"] = act
+            if tb["down"] and tb["down"] != act:
+                tb["down"] = None
+            tb_draw()
+            tb["win"].configure(cursor="hand2" if act else "fleur")
+        tb_tip(h)
+
+    def tb_leave(e):
+        if tb["drag"]:
+            return
+        tb["hover"] = tb["down"] = None
+        tb_draw()
+        tb_tip(None)
+
+    def tb_down(e):
+        h = tb_hit(e)
+        tb["down"], tb["down_t"] = h and h[0], time.time()
+        if not h and tb["pos"]:                            # 빈 곳 — 옮기기 시작
+            tb["drag"] = (e.x_root, e.y_root, tb["pos"])
+            tb_tip(None)
+            return
+        tb_draw()
+
+    def tb_up(e):
+        if tb["drag"]:
+            tb["drag"] = None
+            if tb.get("base"):                             # 창 기준 차이로 저장 — 다음엔 창이 다른 모니터에 있어도 그 창 위 같은 자리
+                tb["rel"] = (int(tb["pos"][0] - tb["base"][0]), 0)
+                save_cfg_items({"tb_rel": list(tb["rel"])})
+            return
+        h = tb_hit(e)
+        act = tb["down"]
+        tb["down"] = None
+        log("단추 띠 누름", act, "(손 뗀 곳이 다른 단추)" if not h or act != h[0] else "")
+        tb_draw()
+        if h and act == h[0] and act in ("hide", "show"):   # 메뉴 숨기기 / 보이기 — 다음에 켤 때도 그대로
+            tb["mini"] = act == "hide"
+            save_cfg_items({"tb_mini": tb["mini"]})
+            tb_tip(None)
+            tb["hover"], tb["shown"], tb["t"] = None, None, 0.0
+            tb_tick()
+        elif h and act == h[0] and tb["ctx"]:
+            tb_tip(None)
+            tgt = (tb.get("last") or (0,))[0]
+            if tb["ctx"] == "moon" and tgt and ctypes_fg() != tgt:   # 앞 창이 아닌 고화질 위 띠를 눌렀으면 그 창부터 앞으로 (단추가 엉뚱한 창에 안 가게)
+                MoonKeys.force_front(tgt)
+                root.after(60, lambda a=act: hot([a], "moon"))
+                return
+            hot([act], tb["ctx"])
+
+    def tb_make():
+        tb["win"], tb["tip"] = tb_window(), tb_window()
+        for ev, fn in (("<Motion>", tb_motion), ("<Leave>", tb_leave), ("<ButtonPress-1>", tb_down),
+                       ("<ButtonRelease-1>", tb_up)):
+            tb["win"].bind(ev, fn)
+
+    def ctypes_fg():
+        import ctypes
+        return ctypes.windll.user32.GetForegroundWindow()
+
+    def tb_hide():
+        if tb["shown"]:
+            tb_off(tb["win"])
+            tb_off(tb["tip"])
+            tb["shown"], tb["tipkey"], tb["hover"], tb["down"] = None, None, None, None
+        tb["ctx"] = None
+
+    def tb_fade(n=0):
+        if tb["shown"] and n <= 6:
+            tb_draw(int(255 * n / 6))
+            root.after(16, lambda: tb_fade(n + 1))
+
+    def tb_tick():
+        """맨 앞이 1:1 창(일반 창 · 바둑판이 띄운 Moonlight)이면 그 창 위 가운데에 띠를, 아니면 숨긴다."""
+        import ctypes
+        from ctypes import wintypes
+        now = time.time()
+        if now - tb["t"] < 0.1:
+            return
+        tb["t"] = now
+        if not tb["win"]:
+            tb_make()
+        u = ctypes.windll.user32
+        fg = u.GetForegroundWindow()
+        target, ctx, aid = None, None, None
+        if big["win"]:
+            try:
+                bh = int(big["win"].wm_frame(), 16)
+            except Exception:
+                bh = 0
+            if bh and fg == bh and not u.IsIconic(bh):
+                target, ctx, aid = bh, "big", big["aid"]
+        if not target and fg:
+            pid, maid = moon_front()
+            if maid:
+                target, ctx, aid = fg, "moon", maid
+        if fg and fg in (getattr(tb["win"], "_tb_hwnd", 0), getattr(tb["tip"], "_tb_hwnd", 0)):
+            return                                         # 띠를 누르는 중 — 그대로
+        r = wintypes.RECT()
+        u.MonitorFromRect.restype = ctypes.c_void_p
+        if not target and tb.get("last"):                  # 다른 창을 눌러도 1:1 창이 화면에 보이는 동안은 띠를 계속 (사용자 요청 12-12 '상시')
+            h0, c0, a0 = tb["last"]
+            if u.IsWindow(h0) and u.IsWindowVisible(h0) and not u.IsIconic(h0) and u.GetWindowRect(h0, ctypes.byref(r)) \
+                    and u.MonitorFromRect(ctypes.byref(r), 0) and (c0 != "big" or big["win"]):
+                target, ctx, aid = h0, c0, a0
+        if not target or u.IsIconic(target):
+            if tb["shown"] and big["win"]:                 # 큰 창이 열려 있는데 띠가 숨음 — 왜인지 남긴다 (12-12 '상단바 자주 없어짐')
+                b = ctypes.create_unicode_buffer(80)
+                u.GetClassNameW(fg, b, 80)
+                p = wintypes.DWORD()
+                u.GetWindowThreadProcessId(fg, ctypes.byref(p))
+                log("단추 띠 숨음", "앞 창 %s pid %d" % (b.value, p.value), "큰 창 최소화" if target and u.IsIconic(target) else "")
+            tb["last"] = None
+            tb_hide()
+            return
+        tb["last"] = (target, ctx, aid)
+        if tb["shown"] and now - tb.get("top_t", 0) > 0.3:   # 다른 맨 위 창(전체 화면 큰 창 등)에 가려지지 않게 늘 맨 위로 다시
+            tb["top_t"] = now
+            u.SetWindowPos(ctypes.c_void_p(tb["win"]._tb_hwnd), ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200)
+        u.GetWindowRect(target, ctypes.byref(r))
+        with lock:
+            a = next((x for x in st["agents"] if x["id"] == aid), None)
+        no, nm = (a["no"] or 0, a["name"]) if a else (0, "")
+        changed = (no, nm) != (tb["no"], tb["name"])
+        tb["no"], tb["name"] = no, nm
+        tb["ctx"] = ctx
+        if tb["drag"] or (tb["down"] and now - tb.get("down_t", 0) < 2):   # 끄는 중·단추를 누르고 있는 중엔 띠를 옮기지 않는다 (누른 곳과 뗀 곳이 달라져 안 먹었다)
+            return
+        sk = (no, nm, tb.get("mini"), tb_scale())          # 띠 크기만 필요 — 1초에 10번 다시 그리지 않고 바뀔 때만 (12-13)
+        if tb.get("sz_key") != sk:
+            tb["sz_key"], tb["sz_im"] = sk, tb_render(no, nm, tb["hover"], tb["down"])[0]
+        im = tb["sz_im"]
+        class MI(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                        ("dwFlags", wintypes.DWORD)]
+        mi = MI()
+        mi.cbSize = ctypes.sizeof(MI)
+        mtop = r.top
+        m = u.MonitorFromRect(ctypes.byref(r), 2)
+        if m and u.GetMonitorInfoW(ctypes.c_void_p(m), ctypes.byref(mi)):
+            mtop = mi.rcMonitor.top
+        cl, cr_, ctop = r.left, r.right, r.top             # 창 안쪽(제목줄 아래 그림 칸) — 창을 작게 하면 띠도 그 창 안 맨 위로 (12-12 사용자 요청)
+        cc, pt = wintypes.RECT(), wintypes.POINT(0, 0)
+        if u.GetClientRect(target, ctypes.byref(cc)) and u.ClientToScreen(target, ctypes.byref(pt)) and cc.right > 0:
+            cl, cr_, ctop = pt.x, pt.x + cc.right, pt.y
+        top = max(ctop, mtop)                              # 위가 모니터 밖이면 모니터 꼭대기
+        base = ((cl + cr_) // 2, top)                      # 창 안 위 가운데
+        tb["base"] = base
+        rel = tb["rel"] or (0, 0)
+        px = base[0] + rel[0]                              # 가로만 옮긴 자리, 세로는 늘 창 안 맨 위
+        half = im.size[0] // 2
+        lo, hi = cl + half, cr_ - half                     # 창 밖으로 나가지 않게
+        if m and mi.rcMonitor.right > mi.rcMonitor.left:   # 모니터 밖으로도
+            lo, hi = max(lo, mi.rcMonitor.left + half), min(hi, mi.rcMonitor.right - half)
+        px = base[0] if lo > hi else min(max(px, lo), hi)  # 창이 띠보다 좁으면 가운데
+        pos = (px, top)
+        tb["pos"] = pos
+        x, y = int(pos[0]) - im.size[0] // 2, int(pos[1]) - tb_yoff()
+        if tb["shown"] != (x, y) or changed:
+            first = not tb["shown"]
+            tb["shown"] = (x, y)
+            if first:                                      # 흐려졌다 나타나기(6번 다시 그림)는 바쁠 때 느려 보여서 바로 (12-13)
+                tb_draw(255)
+                tb["win"].attributes("-topmost", True)
+            else:
+                tb_draw()
+                tb_tip(None)
+
+    root.bind("<KeyPress>", lambda e: board_key(e, True))
+    root.bind("<KeyRelease>", lambda e: board_key(e, False))
+
+    eater = {"win": None, "job": None}
+
+    def eat_clicks(sec=0.35):
+        """한 번 눌러 연 직후 잠깐, 두 번 누르던 버릇의 두 번째 클릭이 새로 뜬 화면(그 PC 게임)에 가지 않게 받아 버린다.
+        거의 투명한 맨 위 창이 화면 전체를 덮었다가 치운다 (앞 창·키보드는 그대로)."""
+        import ctypes
+        u = ctypes.windll.user32
+        try:
+            if not eater["win"]:
+                w = tk.Toplevel(root, bg="#000")
+                w.overrideredirect(True)
+                w.geometry("1x1+-3000+-3000")
+                w.update_idletasks()
+                h = u.GetParent(w.winfo_id()) or w.winfo_id()
+                u.SetWindowLongW(h, -20, u.GetWindowLongW(h, -20) | 0x00080000 | 0x08000000 | 0x80)   # LAYERED·NOACTIVATE·TOOL
+                u.SetLayeredWindowAttributes(h, 0, 1, 2)   # 거의 투명 (0 이면 클릭이 통과해 버림)
+                eater.update(win=w, h=h)
+            vx, vy, vw, vh = (u.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+            u.SetWindowPos(eater["h"], ctypes.c_void_p(-1), vx, vy, vw, vh, 0x0010 | 0x0040)   # 맨 위 · NOACTIVATE · SHOW
+            if eater["job"]:
+                root.after_cancel(eater["job"])
+            eater["job"] = root.after(int(sec * 1000), lambda: (
+                eater.update(job=None), u.SetWindowPos(eater["h"], 1, -3000, -3000, 1, 1, 0x0010)))
+        except Exception as ex:
+            log("두 번째 클릭 막기 오류", repr(ex))
+
+    def tile_click(aid):
+        """칸은 두 번 눌러야 열린다 (사용자 지시). cfg one_click=true 면 한 번에 열림."""
+        select(aid)
+        if cfg.get("one_click", False):
+            zoom(aid)
+            eat_clicks()
+
+    def select(aid):
+        sel[0] = aid
+        for k, c in cells.items():
+            c["frame"].configure(highlightbackground=SEL if k == aid else BG)
+
+    def stream_size():
+        """Moonlight 창 크기 — 보는 PC 화면 안에 넉넉히 들어가게 (16:9, 짝수)."""
+        if cfg["moon_size"] != "auto":
+            return cfg["moon_size"]
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        w = min(sw * 0.8, sh * 0.8 * 16 / 9)
+        w = int(w) // 16 * 16
+        return "%dx%d" % (w, w * 9 // 16 // 2 * 2)
+
+    # ── 미리 연결: Moonlight 를 PC 마다 미리 띄워 최소화해 두고, 두 번 누르면 그 창을 꺼내기만 한다 ──
+    warm = {"hide": set(), "start": {}, "next": {}, "t": 0.0, "ready": 0, "total": 0, "mine": tailscale_ip(),
+            "logs": {}, "stuck": {}}
+
+    def moon_stuck_tick(now):
+        """화면 밖에 숨겨 둔 Moonlight 가 영상이 막혀 '화면 통째로 다시'만 계속 요청하면 (기록의 queue overflow)
+        끈다 — 아무도 안 보는 연결이 같은 곳 회선을 흔들어 보고 있는 화면이 흐려졌다 멈췄다 하므로. 다시 열면 새로 붙는다."""
+        import glob, re
+        if now - warm.get("t3", 0) < 5:
+            return
+        warm["t3"] = now
+        front = moon_front()[0]
+        for pid, lg in list(warm["logs"].items()):
+            addr = next((a for a, p in opened.items() if p == pid), None)
+            if not addr or not moon_alive(addr):
+                warm["logs"].pop(pid, None)
+                continue
+            if "path" not in lg:                           # 띄운 뒤 새로 생긴 기록 파일이 딱 하나면 그것
+                new = set(glob.glob(os.path.join(os.environ.get("TEMP", ""), "Moonlight-*.log"))) - lg["pre"]
+                new -= {x.get("path") for x in warm["logs"].values()}   # 다른 연결이 이미 가진 것은 빼고
+                pick = None
+                if len(new) == 1:
+                    pick = new.pop()
+                elif new:                                  # 둘 이상 동시에 띄웠으면 — 파일 이름 숫자 = 띄운 시각(초)
+                    def gap(f):
+                        try:
+                            return abs(int(os.path.basename(f)[10:-4]) - lg["t"])
+                        except ValueError:
+                            return 1e9
+                    pick = min(new, key=gap)
+                    if gap(pick) > 5:
+                        pick = None
+                if pick:
+                    lg["path"], lg["off"], lg["bad"] = pick, 0, 0
+                elif now - lg["t"] > 60:
+                    warm["logs"].pop(pid, None)
+                continue
+            try:
+                with open(lg["path"], "rb") as fp:
+                    fp.seek(lg["off"])
+                    chunk = fp.read()
+                lg["off"] += len(chunk)
+            except Exception:
+                continue
+            n = chunk.count(b"queue overflow")
+            for pat in (rb"Video stream is (\S+)", rb"Using (\S+) (?:accelerated )?renderer", rb"(\S+) video decoder chosen",
+                        rb"Video bitrate: (\d+)", rb"(software decod\w*)"):
+                m2 = re.search(pat, chunk)
+                if m2:
+                    warm.setdefault("fmt", {}).setdefault(addr, []).append(m2.group(1).decode("ascii", "replace"))
+            dg = warm.setdefault("diag", {}).setdefault(addr, {})
+            for k2, pat in (("빠짐", b"Unrecoverable frame"), ("통째로", b"IDR frame request sent"),
+                            ("풀기밀림", b"queue overflow"), ("나쁨", b"Connection status update: 1")):
+                c2 = chunk.count(pat)
+                if c2:
+                    dg[k2] = dg.get(k2, 0) + c2
+            lg["bad"] = lg["bad"] + 1 if n >= 10 and pid not in (front, big.get("pid")) and now - lg["t"] > 15 else 0   # 5초에 10번 넘게 = 막힘
+            if lg["bad"] >= 2:
+                log("막힌 고화질 연결 끔", addr, n)
+                try:
+                    os.kill(pid, 9)
+                except Exception:
+                    pass
+                warm["logs"].pop(pid, None)
+                warm["start"].pop(addr, None)
+                warm["stuck"][addr] = warm["stuck"].get(addr, 0) + 1
+                if warm["stuck"][addr] >= 2:               # 두 번 막히면 이번에는 미리 연결 안 함
+                    moon_failed.add(addr)
+
+    def ts_paths(addrs):
+        """Tailscale 이 그 PC 와 바로 붙었는지(직접), 해외 중계 서버를 거치는지(중계) — 거치면 렉이 크다."""
+        import subprocess, shutil
+        exe = shutil.which("tailscale") or os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Tailscale", "tailscale.exe")
+        r = subprocess.run([exe, "status", "--json"], capture_output=True, timeout=5, creationflags=0x08000000)
+        d = json.loads(r.stdout.decode("utf-8", "replace"))
+        out = {}
+        for pe in (d.get("Peer") or {}).values():
+            for ip in pe.get("TailscaleIPs") or []:
+                if ip in addrs:
+                    out[ip] = "직접" if pe.get("CurAddr") else "중계(%s)" % (pe.get("Relay") or "?")
+        return out
+
+    def diag_tick(now):
+        """30초마다 고화질 끊김 수를 중계 기록으로 (끊김이 있을 때만, 없으면 5분에 한 번)."""
+        if now - warm.get("t4", 0) < 30:
+            return
+        warm["t4"] = now
+        dg, warm["diag"] = warm.get("diag") or {}, {}
+        alive = [a for a in opened if moon_alive(a)]
+        bad = {a: v for a, v in dg.items() if v}
+        fmt, warm["fmt"] = warm.get("fmt") or {}, {}
+        def bg(addrs):                                     # tailscale 확인은 따로 — 화면 담당 줄을 0.1~0.5초 붙잡아 단축키·띠가 밀렸다
+            try:
+                warm["paths_bg"] = ts_paths(addrs) if addrs else {}
+            except Exception as ex:
+                warm["paths_bg"] = {"?": "오류 %r" % ex}
+        threading.Thread(target=bg, args=(set(alive),), daemon=True).start()
+        paths = {a: v for a, v in (warm.get("paths_bg") or {}).items() if a in alive or a == "?"}   # 지난번 결과
+        pnew = paths != warm.get("paths")
+        warm["paths"] = paths
+        if not bad and not fmt and not pnew and now - warm.get("t5", 0) < 300:
+            return
+        warm["t5"] = now
+        fp = moon_front()[0]
+        with lock:
+            nm = {a.get("addr"): ("%s" % a["no"]) if a["no"] else a["name"][:8] for a in st["agents"]}
+        txt = "보는 %s · 켜진 %d개(%s) · 30초 끊김 %s" % (
+            nm.get(next((a for a, p in opened.items() if p == fp), ""), "-"), len(alive),
+            ",".join(nm.get(a, a) for a in alive),
+            " / ".join("%s %s" % (nm.get(a, a), " ".join("%s%d" % kv for kv in v.items())) for a, v in bad.items()) or "없음") + \
+            "".join(" · 형식 %s: %s" % (nm.get(a, a), " ".join(v)) for a, v in fmt.items()) + \
+            (" · 길 " + " ".join("%s %s" % (nm.get(a, a), v) for a, v in paths.items()) if paths else "")
+        s = st["sock"]
+        if s:
+            try:
+                with slock:
+                    send_msg(s, T_DIAG, txt.encode("utf-8"))
+            except Exception:
+                pass
+
+    def moon_alive(addr):
+        pid = opened.get(addr)
+        return pid if pid and "moonlight" in MoonKeys.proc_name(pid) else None
+
+    def moon_launch(addr):
+        """Moonlight 를 최소화된 채로 띄운다 (앞으로 튀어나오지 않게)."""
+        import subprocess
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= 1                                    # STARTF_USESHOWWINDOW
+        si.wShowWindow = 7                                 # SW_SHOWMINNOACTIVE
+        if cfg.get("smooth", True):                        # 부드럽게: 60장, 보는 PC 화면 크기 그대로 (키워도 선명)
+            sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+            with lock:                                     # 게임 PC 원래 해상도 그대로 — 줄여 받으면 작은 클라 글씨가 뭉개진다 (12-12 사용자 "작은 화면 흐림")
+                ag = next((x for x in st["agents"] if x.get("addr") == addr), None)
+                rres = (st.get("stats") or {}).get((ag or {}).get("id"), {}).get("res") if ag else None
+            rw = int(rres[0]) if rres and rres[0] > 0 else 2560
+            w = int(min(sw, sh * 16 / 9, rw, cfg.get("smooth_w") or 99999)) // 16 * 16   # 끊김은 해상도가 아니라 보내는 양(Mb)이 좌우
+            res, fps, kbps = "%dx%d" % (w, w * 9 // 16 // 2 * 2), cfg.get("smooth_fps", 60), cfg.get("smooth_kbps", 8000)
+        else:
+            res, fps, kbps = stream_size(), cfg["moon_fps"], cfg["moon_kbps"]
+        import glob
+        pre = set(glob.glob(os.path.join(os.environ.get("TEMP", ""), "Moonlight-*.log")))   # 새로 생기는 기록 파일 = 이 Moonlight 것
+        p = subprocess.Popen([cfg["moonlight"], "stream", addr, cfg["moon_app"]] + cfg["moon_args"].split()
+                             + ["--resolution", res, "--fps", str(fps),
+                                "--bitrate", str(kbps), "--mute-on-focus-loss"]
+                             + ([] if cfg.get("moon_vsync") else ["--no-vsync", "--no-frame-pacing"]),   # 화면 맞춰 기다리기 끔 = 누르면 바로 (휠·클릭 반응)
+                             startupinfo=si)
+        opened[addr] = p.pid
+        warm["hide"].add(p.pid)
+        warm["logs"][p.pid] = {"pre": pre, "t": time.time()}
+        if addr in recent:
+            recent.remove(addr)
+        recent.append(addr)
+        root.after(0, moon_trim)
+        warm["start"][addr] = time.time()
+        try:                                               # 바둑판을 다시 켜도 이어 쓰게 적어둔다
+            with open(OPENED_PATH, "w", encoding="utf-8") as fp:
+                json.dump(opened, fp)
+        except Exception:
+            pass
+        return p.pid
+
+    recent = []                                            # 최근에 본 PC 주소 (마지막 = 지금)
+
+    moon_geo = {}                                          # Moonlight 창 테두리 두께 · 마지막으로 보던 자리
+    for _k, _n in (("last", "moon_last"), ("delta", "moon_delta2")):   # delta2: 큰 창 윗줄을 없앤 뒤 값   # 바둑판을 다시 켜도 그 자리·크기 그대로
+        if isinstance(cfg.get(_n), list) and len(cfg[_n]) == 4:
+            moon_geo[_k] = tuple(int(v) for v in cfg[_n])
+
+    def moon_border(h):
+        """Moonlight 창의 (왼, 위, 오른, 아래) 테두리 — 그림 칸을 큰 창 그림 칸에 딱 겹치려고."""
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        if not u.IsIconic(h):
+            r, c, p = wintypes.RECT(), wintypes.RECT(), wintypes.POINT(0, 0)
+            u.GetWindowRect(h, ctypes.byref(r))
+            u.GetClientRect(h, ctypes.byref(c))
+            u.ClientToScreen(h, ctypes.byref(p))
+            if c.right > 50:
+                moon_geo["b"] = (p.x - r.left, p.y - r.top, r.right - p.x - c.right, r.bottom - p.y - c.bottom)
+        if "b" in moon_geo:
+            return moon_geo["b"]
+        try:
+            r = wintypes.RECT(0, 0, 0, 0)
+            u.AdjustWindowRectExForDpi(ctypes.byref(r), u.GetWindowLongW(h, -16), False,
+                                       u.GetWindowLongW(h, -20), u.GetDpiForWindow(h) or 96)
+            return (-r.left, -r.top, r.right, r.bottom)
+        except Exception:
+            return (11, 45, 11, 11)
+
+    def mon_rect_at(px, py):
+        """그 점이 있는 모니터 전체 (작업 표시줄 포함) (왼, 위, 너비, 높이)."""
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+
+        class MI(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                        ("dwFlags", wintypes.DWORD)]
+        u.MonitorFromPoint.restype = ctypes.c_void_p
+        m = u.MonitorFromPoint(wintypes.POINT(int(px), int(py)), 2)   # 가장 가까운 모니터
+        mi = MI()
+        mi.cbSize = ctypes.sizeof(MI)
+        if not m or not u.GetMonitorInfoW(ctypes.c_void_p(m), ctypes.byref(mi)):
+            return None
+        r = mi.rcMonitor
+        return r.left, r.top, r.right - r.left, r.bottom - r.top
+
+    def win_aumid(h, aid):
+        """다른 프로그램 창에도 작업 표시줄 이름표(AppUserModelID)를 단다 — 같은 이름표끼리 한 아이콘에 묶인다."""
+        import ctypes, uuid
+        from ctypes import wintypes as wt
+
+        class PK(ctypes.Structure):
+            _fields_ = [("g", ctypes.c_ubyte * 16), ("pid", wt.DWORD)]
+
+        class PV(ctypes.Structure):
+            _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort),
+                        ("r3", ctypes.c_ushort), ("p", ctypes.c_wchar_p), ("pad", ctypes.c_void_p)]
+        iid = (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99").bytes_le)
+        ps = ctypes.c_void_p()
+        if ctypes.windll.shell32.SHGetPropertyStoreForWindow(wt.HWND(h), ctypes.byref(iid), ctypes.byref(ps)):
+            return False
+        vt = ctypes.cast(ps, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        k = PK()
+        ctypes.memmove(k.g, uuid.UUID("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3").bytes_le, 16)
+        k.pid = 5
+        v = PV()
+        v.vt, v.p = 31, aid
+        ok = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(PK), ctypes.POINTER(PV))(vt[6])(ps, ctypes.byref(k), ctypes.byref(v)) == 0
+        ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vt[7])(ps)        # Commit
+        ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vt[2])(ps)       # Release
+        return ok
+
+    tbar = {"list": None, "st": {}, "t": 0.0, "aum": set()}
+
+    def tbar_tab(h, show):
+        """작업 표시줄에 그 창 칸을 넣는다/뺀다 (ITaskbarList). 뺀 창은 TOOL 표시도 달아 탐색기가 다시 넣지 않게."""
+        import ctypes, uuid
+        u = ctypes.windll.user32
+        if tbar["list"] is None:
+            ole = ctypes.windll.ole32
+            ole.CoInitialize(None)
+            clsid = (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID("56FDF344-FD6D-11d0-958A-006097C9A090").bytes_le)
+            iid = (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID("602D4995-B13A-429b-A66E-1935E44F4317").bytes_le)   # ITaskbarList2
+            p = ctypes.c_void_p()
+            if ole.CoCreateInstance(ctypes.byref(clsid), None, 1, ctypes.byref(iid), ctypes.byref(p)) or not p:
+                tbar["list"] = False
+                return
+            vt = ctypes.cast(p, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+            ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vt[3])(p)     # HrInit
+            fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)
+            full = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)(vt[8])
+            tbar["list"] = (p, fn(vt[4]), fn(vt[5]), full)                   # AddTab · DeleteTab · MarkFullscreenWindow
+        if not tbar["list"]:
+            return
+        p, add, dele, full = tbar["list"]
+        if show is None:                                                     # 전체 화면 표시만
+            return full
+        full(p, h, 1 if show and cfg.get("moon_full", True) else 0)          # 앞에 오면 작업 표시줄이 그 뒤로 (모니터 전체를 덮게)
+        if h not in tbar["aum"]:
+            win_aumid(h, "MoonView.Board")                                   # 달(MoonView) 아이콘 묶음 이름표
+            tbar["aum"].add(h)
+        ex = u.GetWindowLongW(h, -20)
+        u.SetWindowLongW(h, -20, (ex & ~0x80) if show else (ex | 0x80))      # WS_EX_TOOLWINDOW
+        dele(p, h)
+        if show:
+            add(p, h)                                                        # 빼고 다시 넣어야 새 이름표(달 아이콘)로 옮겨 간다
+
+    def tbar_tick(now):
+        """리모트티처럼: 화면에 띄운 고화질 창만 작업 표시줄의 달(MoonView) 아이콘 안에 PC 이름으로 묶는다.
+        숨겨 둔 미리 연결 창과 Moonlight 자체 창은 작업 표시줄에서 뺀다 (Moonlight 아이콘이 따로 늘어나던 것)."""
+        if not cfg.get("moon_group", True) or now - tbar["t"] < 0.7:
+            return
+        tbar["t"] = now
+        import ctypes
+        u = ctypes.windll.user32
+        with lock:
+            names = {x.get("addr"): x.get("name") for x in st["agents"] if x.get("addr")}
+        seen = set()
+        for addr, pid in list(opened.items()):
+            if "moonlight" not in MoonKeys.proc_name(pid):
+                continue
+            sw = MoonKeys.stream_window(pid)
+            for h, _ in MoonKeys.windows(pid):
+                seen.add(h)
+                show = h == sw and not u.IsIconic(h) and bool(ctypes.WINFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint)(('MonitorFromWindow', u))(h, 0))   # 화면(모니터) 위에 있는 화면 창만
+                old = tbar["st"].get(h)
+                if h == sw and names.get(addr):
+                    want = "%s — MoonView" % names[addr]
+                    buf = ctypes.create_unicode_buffer(256)
+                    u.GetWindowTextW(h, buf, 256)
+                    if buf.value != want:                  # 멈춘 Moonlight 에 걸려 바둑판까지 멈추지 않게 0.2초만 기다림
+                        r = ctypes.c_size_t()
+                        u.SendMessageTimeoutW(ctypes.c_void_p(h), 0x000C, 0, ctypes.c_wchar_p(want), 0x0002, 200, ctypes.byref(r))
+                if old != show:
+                    tbar_tab(h, show)
+                    tbar["st"][h] = show
+        for h in list(tbar["st"]):
+            if h not in seen:
+                del tbar["st"][h]
+        for p0 in list(moon_px):
+            if p0 not in opened.values():
+                del moon_px[p0]
+        tbar["aum"] &= seen
+
+    def moon_borderless(h, on):
+        """Moonlight 창의 제목줄·테두리를 없앤다/되돌린다. 바뀌었으면 True.
+        (Moonlight 자체 전체 화면은 마우스를 창 안에 가두므로 쓰지 않고, 보통 창을 테두리 없이 모니터 크기로 — 리모트티처럼)"""
+        import ctypes
+        u = ctypes.windll.user32
+        s0 = u.GetWindowLongW(h, -16)
+        bits = 0x00C00000 | 0x00040000                     # WS_CAPTION · WS_THICKFRAME
+        s1 = (s0 & ~bits) if on else (s0 | bits | 0x00080000 | 0x00020000 | 0x00010000)
+        if s1 == s0:
+            return False
+        if u.IsZoomed(h):
+            u.ShowWindow(h, 4)                             # 최대화돼 있으면 먼저 보통으로
+        u.SetWindowLongW(h, -16, s1)
+        return True
+
+    def big_full(win, on, mr=None, park=False):
+        """큰 창을 그 창이 있는 모니터 전체로 (테두리 없이, 작업 표시줄까지) / 보통 창(모니터 가운데 80%)으로.
+        mr = 맞출 모니터 (안 주면 지금 창이 있는 모니터), park = 크기·모양만 맞추고 자리는 화면 밖 그대로."""
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        try:
+            win.update_idletasks()
+            h = int(win.wm_frame(), 16)
+            r = wintypes.RECT()
+            u.GetWindowRect(h, ctypes.byref(r))
+            mr = mr or mon_rect_at((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+            if not mr:
+                return
+            if win.state() == "zoomed":
+                win.state("normal")
+            moon_borderless(h, on)
+            if on:
+                x, y, w, hh = mr
+            else:
+                w, hh = int(mr[2] * 0.8), int(mr[3] * 0.8)
+                x, y = mr[0] + (mr[2] - w) // 2, mr[1] + (mr[3] - hh) // 2
+            if park:
+                x, y = r.left, r.top
+            u.SetWindowPos(h, 0, x, y, w, hh, 0x0004 | 0x0010 | 0x0020)   # NOZORDER·NOACTIVATE·FRAMECHANGED
+            big["full"] = on
+            try:                                                   # 작업 표시줄이 이 창 뒤로 가게
+                fn = tbar_tab(h, None)
+                if fn:
+                    fn(tbar["list"][0], h, 1 if on else 0)
+            except Exception:
+                pass
+        except Exception as ex:
+            log("큰 창 전체 화면 실패", ex)
+
+    def moon_place(h, x, y, w, hh):
+        """Moonlight 창을 앞으로 빼앗지 않고 그 자리·크기로 되살린다 (내려 둔 창이어도)."""
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        MoonKeys.no_anim(h)
+        framed = 0
+        if cfg.get("moon_group", True):                    # 보이기 '전에' 작업 표시줄 칸·전체 화면 표시부터 — 숨김(TOOL) 표시가 남은 채 앞에 오면
+            try:                                           # 윈도우가 전체 화면으로 안 봐서 작업 표시줄이 위에 남았다 (12-12 실측)
+                tbar_tab(h, True)
+                tbar["st"][h] = True
+            except Exception:
+                pass
+        if cfg.get("moon_full", True):                     # 모니터 전체를 덮는다 (작업 표시줄까지) — 그 자리가 있는 모니터
+            mr = mon_rect_at(x + w // 2, y + hh // 2)
+            if mr:
+                x, y, w, hh = mr
+                framed = 0x0020 if moon_borderless(h, True) else 0   # SWP_FRAMECHANGED
+        if u.IsIconic(h):
+            class WP(ctypes.Structure):
+                _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("showCmd", wintypes.UINT),
+                            ("ptMin", wintypes.POINT), ("ptMax", wintypes.POINT), ("rc", wintypes.RECT)]
+
+            class MI(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                            ("dwFlags", wintypes.DWORD)]
+            ox = oy = 0
+            try:                                           # 내려 둔 창의 자리는 작업 영역 기준이라 그만큼 뺀다
+                u.MonitorFromPoint.restype = ctypes.c_void_p
+                m = u.MonitorFromPoint(wintypes.POINT(x + w // 2, y + hh // 2), 2)
+                mi = MI()
+                mi.cbSize = ctypes.sizeof(MI)
+                if u.GetMonitorInfoW(ctypes.c_void_p(m), ctypes.byref(mi)):
+                    ox, oy = mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top
+            except Exception:
+                pass
+            wp = WP()
+            wp.length = ctypes.sizeof(WP)
+            u.GetWindowPlacement(h, ctypes.byref(wp))
+            pw, ph = wp.rc.right - wp.rc.left, wp.rc.bottom - wp.rc.top
+            if abs(pw - w) <= 8 and abs(ph - hh) <= 8:     # 크기가 거의 같으면 원래 크기 그대로 (아래 설명)
+                w, hh = pw, ph
+            wp.rc = wintypes.RECT(x - ox, y - oy, x - ox + w, y - oy + hh)
+            wp.showCmd, wp.flags = 4, 0                    # SW_SHOWNOACTIVATE
+            u.SetWindowPlacement(h, ctypes.byref(wp))
+        flags = 0x0010 | 0x0040                            # NOACTIVATE · SHOW
+        r = wintypes.RECT()
+        if u.GetWindowRect(h, ctypes.byref(r)) and abs(r.right - r.left - w) <= 8 and abs(r.bottom - r.top - hh) <= 8:
+            flags |= 0x0001                                # SWP_NOSIZE — Moonlight 는 창 크기가 1픽셀만 바뀌어도 화면을 새로 만들고
+        u.SetWindowPos(h, 0, x, y, w, hh, flags | framed)  # 전체 화면을 다시 받아 검게 깜박였다가 흐려진다 (12-12 08:19 실측: 2055→2054)
+
+    def moon_rect(h):
+        import ctypes
+        from ctypes import wintypes
+        r = wintypes.RECT()
+        u = ctypes.windll.user32
+        u.MonitorFromRect.restype = ctypes.c_void_p
+        if h and not u.IsIconic(h) and u.GetWindowRect(h, ctypes.byref(r)):
+            if r.right - r.left > 200 and u.MonitorFromRect(ctypes.byref(r), 0):   # 화면 밖(치워 둔 자리)은 빼고
+                v = (r.left, r.top, r.right - r.left, r.bottom - r.top)
+                if v != moon_geo.get("last"):
+                    moon_geo["last"] = v
+                    save_cfg_items({"moon_last": list(v)})
+
+    def moon_show(pid):
+        """준비된 Moonlight 화면을 앞으로. 큰 창이 떠 있으면 그 아래에 그림 칸을 딱 겹쳐 깔고
+        큰 창을 사르르 지워서 넘긴다 (탁 끊기지 않게). 다른 PC 의 Moonlight 는 내려 둔다."""
+        warm["hide"].discard(pid)
+        h = MoonKeys.stream_window(pid)
+        w = big["win"]
+        if h and w:
+            try:
+                lb = big["lbl"]
+                lx, ly, lw, lh = lb.winfo_rootx(), lb.winfo_rooty(), lb.winfo_width(), lb.winfo_height()
+                bl, bt, br, bb = moon_border(h)
+                import ctypes
+                cold = bool(ctypes.windll.user32.IsIconic(h))   # 최소화돼 있던 창 — 꺼내면 영상이 잠깐 멈췄다 살아난다
+                w.attributes("-topmost", True)             # 큰 창은 잠깐 위에 — Moonlight 를 그 밑에 깐다
+                mx, my, mw, mh = lx - bl, ly - bt, lw + bl + br, lh + bt + bb
+                moon_place(h, mx, my, mw, mh)
+                try:                                       # 큰 창 ↔ Moonlight 창 자리 차이 — 다음에 큰 창을 Moonlight 자리에 딱 맞춰 띄우려고
+                    import re
+                    g = re.match(r"(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)", w.geometry())
+                    if g and w.state() != "zoomed":
+                        W2, H2, X2, Y2 = (int(v.replace("+", "")) for v in g.groups())
+                        dl = (X2 - mx, Y2 - my, W2 - mw, H2 - mh)
+                        if dl != moon_geo.get("delta"):
+                            moon_geo["delta"] = dl
+                            save_cfg_items({"moon_delta2": list(dl)})
+                except Exception:
+                    pass
+            except Exception as ex:
+                log("겹치기 오류", repr(ex))
+                return moon_finish(pid)
+            big["pid"], big["fade"] = None, pid
+            aid, t0 = big["aid"], time.time()
+            send_focus(None)                               # 큰 사진 그만 — 넘어가는 동안 회선을 고화질에 (다른 PC 로 바꾸면 다시 요청됨)
+            big["req"] = 0
+            import ctypes
+            u32 = ctypes.windll.user32
+            fh, ex0 = None, 0
+            try:                                           # 사라지는 동안 큰 창은 보이기만 — 클릭·키는 밑에 깔린 Moonlight 로 바로 (중계 거치지 않음)
+                release_all()
+                fh = int(w.wm_frame(), 16)
+                ex0 = u32.GetWindowLongW(fh, -20)
+                u32.SetWindowLongW(fh, -20, ex0 | 0x80000 | 0x20)   # WS_EX_LAYERED · WS_EX_TRANSPARENT
+                u32.SetLayeredWindowAttributes(fh, 0, 255, 2)
+                MoonKeys.force_front(h)                    # 큰 창은 맨 위 고정이라 그대로 보이고, 입력만 Moonlight 가 받는다
+            except Exception as ex:
+                log("클릭 넘기기 오류", repr(ex))
+
+            def step():
+                if big["win"] is not w or big["aid"] != aid or big.get("fade") != pid:   # 그새 닫거나 다른 PC 로
+                    try:
+                        if big["win"] is w:
+                            if fh:
+                                u32.SetWindowLongW(fh, -20, ex0)   # 큰 창이 다시 클릭을 받게
+                            w.attributes("-alpha", 1.0)
+                            w.attributes("-topmost", False)
+                    except Exception:
+                        pass
+                    moon_hide(pid)
+                    return
+                t = time.time() - t0 - float(cfg.get("fade_wait_cold", 1.2) if cold else cfg.get("fade_wait", 0.15))   # Moonlight 가 그림을 그릴 틈
+                if t < 0:
+                    root.after(16, step)
+                    return
+                a = 1.0 - t / float(cfg.get("fade_sec", 0.2))
+                if a > 0.02:
+                    if fh:
+                        u32.SetLayeredWindowAttributes(fh, 0, int(255 * a), 2)
+                    else:
+                        w.attributes("-alpha", a)
+                    root.after(16, step)
+                    return
+                big["fade"] = None
+                moon_finish(pid)
+            root.after(16, step)
+            return
+        fp = moon_front()[0]                               # 방금 크기를 바꿨어도 그 최신 자리로
+        if fp and fp != pid and fp in opened.values():
+            moon_rect(MoonKeys.stream_window(fp))
+        if h and moon_geo.get("last"):                     # Moonlight → Moonlight: 보던 자리 그대로
+            moon_place(h, *moon_geo["last"])
+        moon_finish(pid)
+
+    def moon_finish(pid):
+        if zw.get("t0"):
+            log("고화질로 넘어감", zw.get("name", ""), "%.1f초" % (time.time() - zw["t0"]))
+            zw["t0"] = None
+        import ctypes
+        u = ctypes.windll.user32
+        addr = next((a for a, p in opened.items() if p == pid), None)
+        for a2, p2 in list(opened.items()):                # 다른 PC 화면은 화면 밖에 치워 둔다 (끊지 않음 — 다시 열면 바로)
+            if p2 != pid and "moonlight" in MoonKeys.proc_name(p2):
+                moon_away(p2)                              # 먼저 치운다 — 치우면서 바둑판이 앞을 가져가도 아래에서 다시 Moonlight 를 앞으로
+        MoonKeys.bring_front(pid)
+        moon_rect(MoonKeys.stream_window(pid))
+        big_close()
+        if addr:
+            if addr in recent:
+                recent.remove(addr)
+            recent.append(addr)
+            if addr not in moon_ok:                        # 고화질이 잘 붙은 PC — 다음부터 미리 연결해도 오류 창이 안 뜬다
+                moon_ok.add(addr)
+                save_cfg_items({"moon_ok": sorted(moon_ok)})
+            moon_trim()
+            root.after(int(cfg.get("prefetch_after", 20000)), lambda: moon_prefetch(addr))   # 다음 PC 미리 연결은 20초 뒤 — 바로 하면 막 연 화면과 동시에 붙어 초반에 멈칫·흐림 (12-12 09:08 실측)
+
+    moon_ok = set(cfg.get("moon_ok") or [])
+
+    def moon_prefetch(addr):
+        """지금 보는 PC 의 이전·다음 PC 를 미리 연결해 화면 밖에 둔다 — ← → 로 넘기면 흐린 큰 창 없이 바로 고화질.
+        한 번이라도 잘 붙었던 PC 만 (안 붙는 PC 는 Moonlight 오류 창이 뜰 수 있어서)."""
+        if not cfg.get("prefetch", True) or not os.path.exists(cfg["moonlight"]):
+            return
+        if not opened.get(addr) or moon_front()[0] != opened.get(addr):   # 그새 다른 화면으로 갔으면 안 함
+            return
+        ags = ordered()
+        i = next((k for k, x in enumerate(ags) if x.get("addr") == addr), None)
+        if i is None or len(ags) < 2:
+            return
+        warm["keep"] = {addr}
+        for j in (i + warm.get("dir", 1),):               # 넘기던 방향의 다음 PC 하나만 (앞뒤 둘 다 하면 숨긴 연결이 회선·게임 PC 를 더 씀)
+            a2 = ags[j % len(ags)].get("addr")
+            if not a2 or a2 == warm["mine"] or a2 in moon_failed:
+                continue
+            warm["keep"].add(a2)
+            if a2 in moon_ok and not moon_alive(a2):
+                moon_launch(a2)
+
+    def moon_trim():
+        """숨겨 둔 Moonlight 는 최근 몇 대만 — 오래된 것부터 끊는다 (회선·게임 PC 부담). 보는 PC 와 그 앞뒤는 남긴다."""
+        keep = max(1, int(cfg.get("smooth_keep", 2)))   # 보는 PC + 1 — 숨긴 연결도 회사 회선·화면 풀기를 같이 써 보는 화면이 끊김
+        alive = [a for a in recent if moon_alive(a)]
+        ks = set(warm.get("keep", ())) | {hov["addr"]}       # 보는 PC·앞뒤·마우스 올려 미리 연결한 PC 는 남긴다
+        if recent:                                         # 방금 띄운 것 = 지금 열려는 PC — 절대 끄지 않는다 (큰 창이 사진에 갇혔던 원인)
+            ks.add(recent[-1])
+        fp = moon_front()[0]
+        ks |= {a for a, p in opened.items() if p in (fp, big.get("pid"))}
+        with lock:
+            ks |= {x.get("addr") for x in st["agents"] if big["win"] and x["id"] == big.get("aid")}
+        for a in [x for x in alive if x not in ks][:max(0, len(alive) - keep)]:
+            log("숨긴 고화질 끔 (개수 넘음)", a)
+            try:
+                os.kill(opened[a], 9)
+            except Exception:
+                pass
+            recent.remove(a)
+
+    def warm_tick():
+        import ctypes
+        u = ctypes.windll.user32
+        now = time.time()
+        for pid in list(warm["hide"]):                     # 숨겨둘 창은 뜨는 대로 치워 둔다 — 화면 창은 화면 밖(최소화 아님)
+            if "moonlight" not in MoonKeys.proc_name(pid):
+                warm["hide"].discard(pid)
+                continue
+            sw = MoonKeys.stream_window(pid)
+            for h, _ in MoonKeys.windows(pid):
+                if h == sw and moon_park(h):
+                    continue
+                if not u.IsIconic(h):
+                    MoonKeys.no_anim(h)
+                    u.ShowWindowAsync(h, 7)
+        moon_stuck_tick(now)
+        try:
+            tbar_tick(now)
+        except Exception as ex:
+            log("작업 표시줄 묶기 오류", repr(ex))
+        fp0 = moon_front()[0]
+        if big["win"] or (fp0 and fp0 in opened.values()):
+            warm["seen_t"] = now                           # 1:1 화면을 보는 중
+        elif now - warm.setdefault("seen_t", now) > float(cfg.get("hide_idle", 90)):
+            for a3, p3 in list(opened.items()):            # 바둑판만 90초 넘게 — 숨겨 둔 고화질은 다 끈다 (마우스 올린 것만 빼고)
+                if a3 != hov["addr"] and moon_alive(a3):
+                    log("안 보는 고화질 끔", a3)
+                    try:
+                        os.kill(p3, 9)
+                    except Exception:
+                        pass
+                    if a3 in recent:
+                        recent.remove(a3)
+            warm["seen_t"] = now
+        if hov["addr"] and now - hov["t"] > float(cfg.get("hover_keep", 20)):
+            hover_drop()
+        try:
+            diag_tick(now)
+        except Exception as ex:
+            log("고화질 상태 보고 오류", repr(ex))
+        try:
+            mv = (moon_front()[1] or "", id(st["sock"]))      # 중계에 다시 붙었으면 다시 알린다
+            if mv != warm.get("moonv") and st["sock"]:
+                with slock:
+                    send_msg(st["sock"], T_MOONV, mv[0].encode("utf-8"))
+                warm["moonv"] = mv
+        except Exception:
+            warm.pop("moonv", None)
+        if now - warm.get("t6", 0) > 2:                    # 지나간 PC 의 숨긴 고화질 정리 — 새로 띄울 때만 하면 계속 남아 있었다 (12-11 17·18·19)
+            warm["t6"] = now
+            moon_trim()
+        try:                                               # 보는 고화질은 CPU 를 먼저 (집 PC 는 리니지 27개와 같이 돌아 밀렸다), 숨긴 미리 연결은 양보
+            fp1 = moon_front()[0]
+            live = tuple(sorted(p for a, p in opened.items() if moon_alive(a)))
+            hi = {fp1, big.get("fade"), big.get("pid")}    # 앞 창 · 큰 창에서 넘어오는 중인 것
+            if (tuple(sorted(x for x in hi if x in live)), live) != warm.get("prio"):
+                warm["prio"] = (tuple(sorted(x for x in hi if x in live)), live)
+                for p in live:
+                    set_prio(p, 0x80 if p in hi else 0x4000)   # HIGH / BELOW_NORMAL
+        except Exception as ex:
+            log("고화질 우선순위 오류", repr(ex))
+        if now - warm.get("t2", 0) > 2:                    # 최소화돼 버린 고화질 창(창의 _ 단추 등)도 화면 밖으로 — 최소화로 두면 회선을 흔든다
+            warm["t2"] = now
+            fp = moon_front()[0]                           # 보는 고화질 창을 옮기거나 키웠으면 그 자리를 기억 (다음에도 거기에)
+            if fp and fp in opened.values() and not big.get("fade"):
+                moon_rect(MoonKeys.stream_window(fp))
+            for a2, p2 in list(opened.items()):
+                h2 = moon_alive(a2) and MoonKeys.stream_window(p2)
+                if h2 and u.IsIconic(h2):
+                    moon_park(h2)
+        if not cfg["warm"]:                                # 미리 연결(이전·다음 PC)이 붙었는지 — 30초 넘게 안 붙으면 끄고 다시 안 함
+            for addr, t0 in list(warm["start"].items()):
+                pid = moon_alive(addr)
+                if not pid or MoonKeys.stream_window(pid):
+                    warm["start"].pop(addr, None)
+                elif now - t0 > 30:
+                    try:
+                        os.kill(pid, 9)
+                    except Exception:
+                        pass
+                    warm["start"].pop(addr, None)
+                    moon_failed.add(addr)
+        if now - warm.get("vt", 0) >= 2:                   # TCP 화면으로 보는 PC 의 남은 Moonlight 연결 — 안 보고 있으면 끈다 (게임 PC 회선을 나눠 써서)
+            warm["vt"] = now
+            front = moon_front()[0]
+            with lock:
+                ags = {x.get("addr"): x for x in st["agents"]}
+            for a2, p2 in list(opened.items()):
+                if p2 in (front, big.get("pid"), big.get("fade")) or not moon_alive(a2) or not vid_ok(ags.get(a2)):
+                    continue
+                try:
+                    os.kill(p2, 9)
+                    log("남은 Moonlight 끔 (TCP 화면 PC)", a2)
+                except Exception:
+                    pass
+        if now - warm["t"] < 2 or not cfg["warm"] or not os.path.exists(cfg["moonlight"]):
+            return
+        warm["t"] = now
+        with lock:
+            addrs = [a["addr"] for a in sorted(st["agents"], key=lambda a: (a["no"] or 9999, a["name"]))
+                     if a["online"] and a.get("addr") and a["addr"] != warm["mine"]]
+        ready, launched = 0, False
+        for addr in addrs:
+            pid = moon_alive(addr)
+            if pid:
+                if MoonKeys.stream_window(pid):
+                    ready += 1
+                elif now - warm["start"].get(addr, now) > 45:   # 45초가 지나도 안 붙음 (페어링 안 됨 등) — 5분 쉬었다가
+                    try:
+                        os.kill(pid, 9)
+                    except Exception:
+                        pass
+                    warm["start"].pop(addr, None)
+                    warm["next"][addr] = now + 300
+                continue
+            if warm["start"].pop(addr, None):              # 방금까지 있었는데 꺼짐 (Ctrl+Alt+Shift+Q 등) — 30초 뒤 다시
+                warm["next"][addr] = now + 30
+            if not launched and now >= warm["next"].get(addr, 0):
+                moon_launch(addr)                          # 한 번에 하나씩 (2초 간격)
+                launched = True
+        warm["ready"], warm["total"] = ready, len(addrs)
+
+    def warm_stop():
+        """바둑판을 닫으면 미리 연결도 끊는다 (회선을 계속 쓰지 않게)."""
+        for addr in list(opened):
+            pid = moon_alive(addr)
+            if pid:
+                try:
+                    os.kill(pid, 9)
+                except Exception:
+                    pass
+        root.destroy()
+
+    # ── ⇆ 파일 주고받기 창 (리모트티 '싱글 파일전송' 처럼: 왼쪽 로컬 장치 · 오른쪽 원격 PC) ──
+    fwins = {}
+    frid = [0]
+
+    def file_req(aid, hdr, data=b"", timeout=20):
+        """원격 PC 에 파일 일 하나를 부탁하고 결과를 기다린다 (일꾼 스레드에서만 부른다)."""
+        import queue
+        s = st["sock"]
+        if not s:
+            raise RuntimeError("중계에 연결돼 있지 않습니다")
+        with lock:
+            frid[0] += 1
+            rid = frid[0]
+        q = queue.Queue()
+        st["fwait"][rid] = q
+        try:
+            hdr = dict(hdr, id=aid, rid=rid)
+            with slock:
+                send_msg(s, T_FILE, file_pack(hdr, data))
+            try:
+                h, d = q.get(timeout=timeout)
+            except queue.Empty:
+                raise RuntimeError("그 PC 가 대답이 없습니다 (꺼졌거나 옛 버전)")
+        finally:
+            st["fwait"].pop(rid, None)
+        if h.get("err"):
+            raise RuntimeError(h["err"])
+        return h, d
+
+    def fsize(n):
+        if n < 1024:
+            return "%d Bytes" % n
+        for u_ in ("KB", "MB", "GB", "TB"):
+            n /= 1024.0
+            if n < 1024 or u_ == "TB":
+                return ("%.2f %s" % (n, u_)).replace(".00 ", " ")
+        return ""
+
+    def ficons():
+        """폴더 · 파일 · 드라이브 · 위로 작은 그림 (한 번만 만든다)."""
+        if fwins.get("_icons"):
+            return fwins["_icons"]
+        from PIL import Image, ImageDraw, ImageTk
+        S = 4
+        n = int(18 * tb_scale())
+
+        def mk(kind):
+            im = Image.new("RGBA", (18 * S, 18 * S), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            if kind in ("dir", "up"):
+                d.rounded_rectangle([1 * S, 3 * S, 8 * S, 7 * S], radius=1.5 * S, fill=(234, 179, 8))
+                d.rounded_rectangle([1 * S, 5 * S, 17 * S, 15.5 * S], radius=1.8 * S, fill=(250, 204, 21))
+                d.rectangle([1 * S, 6 * S, 17 * S, 7 * S], fill=(253, 224, 71))
+                if kind == "up":
+                    d.line([(9 * S, 13.5 * S), (9 * S, 8 * S)], fill=(133, 77, 14), width=int(1.6 * S))
+                    d.line([(6 * S, 10.5 * S), (9 * S, 7.5 * S), (12 * S, 10.5 * S)], fill=(133, 77, 14),
+                           width=int(1.6 * S), joint="curve")
+            elif kind == "drive":
+                d.rounded_rectangle([1 * S, 5 * S, 17 * S, 14 * S], radius=2 * S, fill=(148, 163, 184))
+                d.rounded_rectangle([1 * S, 5 * S, 17 * S, 9 * S], radius=2 * S, fill=(203, 213, 225))
+                d.ellipse([13 * S, 10.5 * S, 15 * S, 12.5 * S], fill=(34, 197, 94))
+            else:
+                d.polygon([(3.5 * S, 1.5 * S), (11 * S, 1.5 * S), (15 * S, 5.5 * S), (15 * S, 16.5 * S), (3.5 * S, 16.5 * S)],
+                          fill=(255, 255, 255), outline=(148, 163, 184))
+                d.polygon([(11 * S, 1.5 * S), (11 * S, 5.5 * S), (15 * S, 5.5 * S)], fill=(226, 232, 240),
+                          outline=(148, 163, 184))
+                for yy in (8.5, 11, 13.5):
+                    d.line([(6 * S, yy * S), (12.5 * S, yy * S)], fill=(203, 213, 225), width=S)
+            return ImageTk.PhotoImage(im.resize((n, n), Image.LANCZOS))
+        fwins["_icons"] = {k: mk(k) for k in ("dir", "up", "drive", "file")}
+        return fwins["_icons"]
+
+    def file_window(aid):
+        from tkinter import ttk, messagebox
+        with lock:
+            a = next((x for x in st["agents"] if x["id"] == aid), None)
+        if not a:
+            return
+        if not a["online"]:
+            messagebox.showinfo("MoonView", "%s — 지금 꺼져 있어 파일을 주고받을 수 없습니다." % a["name"])
+            return
+        if ver_tuple(a.get("ver")) < ver_tuple(FILE_VER):
+            messagebox.showinfo("MoonView", "%s 은(는) 옛 버전이라 파일을 주고받을 수 없습니다.\\n"
+                                            "[메인 리스트] 에서 그 PC 의 '⬆ 업데이트 필요' 를 눌러 주세요." % a["name"])
+            return
+        old = fwins.get(aid)
+        if old is not None and old.winfo_exists():
+            old.deiconify()
+            MoonKeys.force_front(int(old.wm_frame(), 16))
+            return
+        sc = tb_scale()
+        win = tk.Toplevel(root, bg="#ffffff")
+        fwins[aid] = win
+        who = "%s%s" % ("%d번 " % a["no"] if a["no"] else "", a["name"])
+        win.title("싱글 파일전송  %s" % who)
+        W, H = int(1320 * sc), int(780 * sc)
+        rx, ry, rw, rh = root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height()
+        W, H = min(W, max(900, rw - 40)), min(H, max(560, rh - 40))
+        win.geometry("%dx%d+%d+%d" % (W, H, rx + max(0, (rw - W) // 2), ry + max(0, (rh - H) // 2)))
+        win.minsize(820, 480)
+        ic = ficons()
+        stl = ttk.Style(win)
+        stl.configure("F.Treeview", font=("맑은 고딕", 10), rowheight=int(26 * sc), background="#ffffff",
+                      fieldbackground="#ffffff", borderwidth=0)
+        stl.configure("F.Treeview.Heading", font=("맑은 고딕", 10, "bold"), background="#f8fafc", foreground="#334155",
+                      relief="flat", padding=(4, 6))
+        stl.map("F.Treeview", background=[("selected", "#dbeafe")], foreground=[("selected", "#0f172a")])
+        stl.configure("F.Horizontal.TProgressbar", troughcolor="#e2e8f0", background="#22c55e", thickness=int(10 * sc))
+        body = tk.Frame(win, bg="#ffffff")
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1, uniform="p")
+        body.columnconfigure(2, weight=1, uniform="p")
+        body.rowconfigure(0, weight=1)
+        tk.Frame(body, bg="#e2e8f0", width=1).grid(row=0, column=1, sticky="ns", pady=10)
+        # 아래 상태 줄
+        foot = tk.Frame(win, bg="#f8fafc", height=int(40 * sc))
+        foot.pack(fill="x", side="bottom")
+        tk.Frame(win, bg="#e2e8f0", height=1).pack(fill="x", side="bottom")
+        msg = tk.Label(foot, bg="#f8fafc", fg="#475569", font=("맑은 고딕", 10), anchor="w", padx=14,
+                       text="파일을 고르고 [업로드] (이 PC → %s) 나 [다운로드] (%s → 이 PC) 를 누르세요. "
+                            "Ctrl·Shift 로 여러 개 고르기." % (who, who))
+        msg.pack(side="left", fill="x", expand=True, pady=8)
+        bar_v = tk.DoubleVar(value=0)
+        pbar = ttk.Progressbar(foot, style="F.Horizontal.TProgressbar", variable=bar_v, maximum=1000, length=int(260 * sc))
+        stop_b = tk.Button(foot, text="취소", font=("맑은 고딕", 9, "bold"), bg="#fee2e2", fg="#b91c1c", relief="flat",
+                           padx=12, cursor="hand2", activebackground="#fecaca")
+        job = {"run": False, "cancel": False, "p": None}
+
+        def busy(on):
+            job["run"] = on
+            if on:
+                stop_b.pack(side="right", padx=(6, 12), pady=8)
+                pbar.pack(side="right", pady=8)
+            else:
+                stop_b.pack_forget()
+                pbar.pack_forget()
+
+        stop_b.configure(command=lambda: job.update(cancel=True))
+
+        def bg(fn, done):
+            """오래 걸릴 수 있는 일은 따로 돌리고, 끝나면 화면 쪽에서 done(결과, 오류)."""
+            box = {}
+
+            def run():
+                try:
+                    box["r"] = fn()
+                except Exception as e:
+                    box["e"] = e
+            th = threading.Thread(target=run, daemon=True)
+            th.start()
+
+            def chk():
+                if th.is_alive():
+                    win.after(40, chk)
+                elif win.winfo_exists():
+                    done(box.get("r"), box.get("e"))
+            win.after(40, chk)
+
+        def nav_btn(parent, txt, cmd, tip):
+            b = tk.Label(parent, text=txt, bg="#ffffff", fg="#64748b", font=("Segoe UI Symbol", 13), padx=7,
+                         cursor="hand2")
+            b.bind("<Enter>", lambda e: b.configure(bg="#f1f5f9", fg="#1d4ed8"))
+            b.bind("<Leave>", lambda e: b.configure(bg="#ffffff", fg="#64748b"))
+            b.bind("<ButtonRelease-1>", lambda e: cmd())
+            return b
+
+        def act_btn(parent, txt, cmd, up):
+            b = tk.Label(parent, text=txt, font=("맑은 고딕", 11, "bold"), cursor="hand2", padx=18, pady=5,
+                         bg="#eff6ff" if up else "#f0fdf4", fg="#1d4ed8" if up else "#15803d",
+                         highlightthickness=1, highlightbackground="#bfdbfe" if up else "#bbf7d0")
+            norm, hov = ("#eff6ff", "#dbeafe") if up else ("#f0fdf4", "#dcfce7")
+            b.bind("<Enter>", lambda e: b.configure(bg=hov))
+            b.bind("<Leave>", lambda e: b.configure(bg=norm))
+            b.bind("<ButtonRelease-1>", lambda e: cmd())
+            return b
+
+        def make_pane(col, remote):
+            P = {"remote": remote, "path": "", "hist": [], "items": {}, "home": ""}
+            fr = tk.Frame(body, bg="#ffffff")
+            fr.grid(row=0, column=col, sticky="nsew", padx=(14, 8) if col == 0 else (8, 14), pady=(4, 0))
+            head = tk.Frame(fr, bg="#ffffff")
+            head.pack(fill="x", pady=(10, 8))
+            ttl = tk.Frame(head, bg="#ffffff")
+            dot = tk.Canvas(ttl, width=int(30 * sc), height=int(30 * sc), bg="#ffffff", highlightthickness=0)
+            r_ = int(15 * sc)
+            dot.create_oval(1, 1, 2 * r_ - 1, 2 * r_ - 1, fill="#2563eb" if remote else "#16a34a", outline="")
+            dot.create_text(r_, r_, text="⇆" if remote else "⌂", fill="#ffffff", font=("Segoe UI Symbol", 11, "bold"))
+            t1 = tk.Label(ttl, text="원격  " + who if remote else "로컬 장치  (이 PC)", bg="#ffffff",
+                          fg="#1d4ed8" if remote else "#15803d", font=("맑은 고딕", 13, "bold"))
+            if remote:
+                ttl.pack(side="right")
+                t1.pack(side="left", padx=(0, 8))
+                dot.pack(side="left")
+                act_btn(head, "⬇  다운로드", lambda: transfer(False), False).pack(side="left")
+            else:
+                ttl.pack(side="left")
+                dot.pack(side="left")
+                t1.pack(side="left", padx=(8, 0))
+                act_btn(head, "⬆  업로드", lambda: transfer(True), True).pack(side="right")
+            nav = tk.Frame(fr, bg="#ffffff")
+            nav.pack(fill="x", pady=(0, 6))
+            for txt, fn in (("←", lambda: go_back(P)), ("↑", lambda: go(P, parent_of(P["path"]))),
+                            ("⌂", lambda: go(P, "")), ("⟳", lambda: go(P, P["path"], keep=True))):
+                nav_btn(nav, txt, fn, "").pack(side="left")
+            pv = tk.StringVar()
+            cb = ttk.Combobox(nav, textvariable=pv, font=("맑은 고딕", 10))
+            cb.pack(side="left", fill="x", expand=True, padx=(8, 0), ipady=3)
+            cb.bind("<Return>", lambda e: go(P, pv.get().strip()))
+            cb.bind("<<ComboboxSelected>>", lambda e: go(P, pv.get().strip()))
+            tf = tk.Frame(fr, bg="#e2e8f0")
+            tf.pack(fill="both", expand=True)
+            tv = ttk.Treeview(tf, columns=("size", "date"), style="F.Treeview", selectmode="extended")
+            tv.heading("#0", text="파일명", anchor="w")
+            tv.heading("size", text="크기")
+            tv.heading("date", text="수정날짜")
+            tv.column("#0", width=int(330 * sc), stretch=True)
+            tv.column("size", width=int(95 * sc), anchor="e", stretch=False)
+            tv.column("date", width=int(140 * sc), anchor="center", stretch=False)
+            vs = ttk.Scrollbar(tf, orient="vertical", command=tv.yview)
+            tv.configure(yscrollcommand=vs.set)
+            vs.pack(side="right", fill="y", padx=(0, 1), pady=1)
+            tv.pack(side="left", fill="both", expand=True, padx=(1, 0), pady=1)
+            tv.tag_configure("dir", foreground="#0f172a")
+            tv.tag_configure("file", foreground="#334155")
+            tv.tag_configure("up", foreground="#b45309")
+            tv.bind("<Double-1>", lambda e: open_row(P, tv.identify_row(e.y)))
+            tv.bind("<Return>", lambda e: open_row(P, tv.focus()))
+            tv.bind("<BackSpace>", lambda e: go(P, parent_of(P["path"])))
+            tv.bind("<F5>", lambda e: go(P, P["path"], keep=True))
+            P.update(tv=tv, pv=pv, cb=cb)
+            return P
+
+        def parent_of(p):
+            if not p or p == "::drives":
+                return "::drives"
+            q = p.rstrip("\\\\/")
+            if len(q) <= 2:                                # C: → 드라이브 목록
+                return "::drives"
+            d = os.path.dirname(q)
+            return d + "\\\\" if len(d) == 2 else d
+
+        def fs(P, hdr, data=b"", timeout=20):
+            if P["remote"]:
+                return file_req(aid, hdr, data, timeout)
+            h, d = file_op(hdr, data)
+            if h.get("err"):
+                raise RuntimeError(h["err"])
+            return h, d
+
+        def go(P, path, keep=False, quiet=False):
+            prev = P["path"]
+
+            def done(r, e):
+                if e:
+                    msg.configure(text="⚠ " + str(e), fg="#b91c1c")
+                    return
+                h = r[0]
+                if not keep and prev and prev != h["path"]:
+                    P["hist"].append(prev)
+                P["path"] = h["path"]
+                P["home"] = h.get("home") or P["home"]
+                show(P, h, quiet)
+            bg(lambda: fs(P, {"op": "list", "path": path}), done)
+
+        def go_back(P):
+            if P["hist"]:
+                p = P["hist"].pop()
+                go(P, p, keep=True)
+
+        def show(P, h, quiet=False):
+            tv = P["tv"]
+            tv.delete(*tv.get_children())
+            P["items"] = {}
+            drives = h["path"] == "::drives"
+            P["pv"].set("내 PC (드라이브)" if drives else h["path"])
+            vals = list(P["cb"]["values"] or ())
+            if not drives and h["path"] not in vals:
+                P["cb"]["values"] = ([h["path"]] + vals)[:15]
+            if not drives:
+                tv.insert("", "end", iid="..", text="  ..", image=ic["up"], values=("", ""), tags=("up",))
+            items = sorted(h["items"], key=lambda x: (not x[1], x[0].casefold()))
+            for i, (name, isd, size, mt) in enumerate(items):
+                iid = "i%d" % i
+                P["items"][iid] = (name, isd, size)
+                tv.insert("", "end", iid=iid, text="  " + name,
+                          image=ic["drive" if drives else ("dir" if isd else "file")],
+                          values=("" if isd else fsize(size),
+                                  time.strftime("%Y-%m-%d %H:%M", time.localtime(mt)) if mt else ""),
+                          tags=("dir" if isd else "file",))
+            n_d = sum(1 for x in items if x[1])
+            if not quiet:                                  # 다 보낸 뒤 새로고침할 땐 '끝' 안내를 덮지 않는다
+                msg.configure(fg="#475569", text="%s — 폴더 %d개 · 파일 %d개" % (
+                    "원격 " + who if P["remote"] else "로컬 장치", n_d, len(items) - n_d))
+
+        def open_row(P, iid):
+            if not iid:
+                return
+            if iid == "..":
+                go(P, parent_of(P["path"]))
+                return
+            it = P["items"].get(iid)
+            if it and it[1]:
+                go(P, it[0] if P["path"] == "::drives" else os.path.join(P["path"], it[0]))
+
+        def transfer(up):
+            if job["run"]:
+                return
+            src, dst = (L, R) if up else (R, L)
+            pick = [src["items"][i] for i in src["tv"].selection() if i in src["items"]]
+            if not pick:
+                msg.configure(fg="#b91c1c", text="⚠ %s 쪽에서 보낼 파일이나 폴더를 먼저 고르세요." %
+                              ("왼쪽(로컬 장치)" if up else "오른쪽(원격)"))
+                return
+            if src["path"] == "::drives" or dst["path"] == "::drives":
+                msg.configure(fg="#b91c1c", text="⚠ 드라이브 목록에서는 주고받을 수 없습니다. 폴더로 들어가세요.")
+                return
+            have = {v[0].casefold() for v in dst["items"].values()}
+            dup = [n for n, _, _ in pick if n.casefold() in have]
+            if dup and not messagebox.askyesno(
+                    "같은 이름이 있습니다", "보낼 곳에 같은 이름이 %d개 있습니다 (%s%s).\\n덮어쓸까요?" % (
+                        len(dup), ", ".join(dup[:3]), " …" if len(dup) > 3 else ""), parent=win):
+                return
+            sdir, ddir = src["path"], dst["path"]
+            me = a.get("addr") and a["addr"] == warm["mine"] or a["id"].upper() == socket.gethostname().upper()
+            if me and os.path.normcase(os.path.abspath(sdir)) == os.path.normcase(os.path.abspath(ddir)):
+                msg.configure(fg="#b91c1c", text="⚠ 이 PC 자신의 같은 폴더끼리는 주고받을 수 없습니다. 한쪽 폴더를 바꾸세요.")
+                return
+            job.update(cancel=False, p={"txt": "준비 중…", "frac": 0.0})
+            busy(True)
+
+            def work():
+                jobs = []
+                for name, isd, size in pick:
+                    sp = os.path.join(sdir, name)
+                    if isd:
+                        h, _ = fs(src, {"op": "walk", "path": sp}, timeout=60)
+                        if not h["files"]:
+                            fs(dst, {"op": "mkdir", "path": os.path.join(ddir, name)})
+                        for rel, sz in h["files"]:
+                            jobs.append((os.path.join(sp, rel), os.path.join(ddir, name, rel), sz))
+                    else:
+                        jobs.append((sp, os.path.join(ddir, name), size))
+                total = max(1, sum(j[2] for j in jobs))
+                done_b, t0 = 0, time.time()
+                for k, (sp, dp, sz) in enumerate(jobs):
+                    off = 0
+                    while True:
+                        try:
+                            if job["cancel"]:
+                                raise RuntimeError("취소했습니다")
+                            gh, data = fs(src, {"op": "get", "path": sp, "off": off, "n": FILE_CHUNK}, timeout=60)
+                            last = off + len(data) >= gh["size"] or not data
+                            fs(dst, {"op": "put", "path": dp, "off": off, "last": last, "mtime": gh.get("mtime")},
+                               data, timeout=60)
+                        except Exception:
+                            if off:
+                                try:
+                                    fs(dst, {"op": "drop", "path": dp}, timeout=10)
+                                except Exception:
+                                    pass
+                            raise
+                        off += len(data)
+                        done_b += len(data)
+                        el = max(0.001, time.time() - t0)
+                        job["p"] = {"frac": done_b / total, "txt": "%s %d/%d · %s · %s / %s · %s/초" % (
+                            "⬆ 업로드" if up else "⬇ 다운로드", k + 1, len(jobs), os.path.basename(sp),
+                            fsize(done_b), fsize(total), fsize(int(done_b / el)))}
+                        if last:
+                            break
+                return len(jobs), done_b, time.time() - t0
+
+            def tick():
+                if job["run"] and win.winfo_exists():
+                    p = job["p"] or {}
+                    bar_v.set(p.get("frac", 0) * 1000)
+                    msg.configure(fg="#0f172a", text=p.get("txt", ""))
+                    win.after(120, tick)
+
+            def done(r, e):
+                busy(False)
+                go(dst, dst["path"], keep=True, quiet=True)
+                if e:
+                    msg.configure(fg="#b91c1c", text="⚠ 멈춤: %s" % e)
+                else:
+                    n, b, t = r
+                    msg.configure(fg="#15803d", text="✔ %s 끝 — 파일 %d개 · %s · %.1f초" % (
+                        "업로드" if up else "다운로드", n, fsize(b), t))
+            tick()
+            bg(work, done)
+
+        L, R = make_pane(0, False), make_pane(2, True)
+
+        def close():
+            if job["run"] and not messagebox.askyesno("MoonView", "아직 보내는 중입니다. 그만두고 닫을까요?", parent=win):
+                return
+            job["cancel"] = True
+            fwins.pop(aid, None)
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", close)
+        win.bind("<Escape>", lambda e: close())
+        go(L, "")
+        go(R, "")
+        win.update_idletasks()
+        try:
+            MoonKeys.no_anim(int(win.wm_frame(), 16))
+            MoonKeys.force_front(int(win.wm_frame(), 16))
+        except Exception:
+            pass
+        win.focus_force()
+
+    moon_px = {}
+
+    def moon_video(pid):
+        """그 Moonlight 창에 진짜 게임 그림이 나왔나 — 창 그림을 몰래 찍어(PrintWindow, 화면 밖이어도 됨, 0.02초) 본다.
+        창(SDL)은 첫 화면보다 최대 6.5초 먼저 생겨 검거나 흰 채로 있다. 기록 파일은 늦게 쓰이고(9초),
+        받은 데이터 양은 시작 때 22대 정보를 받느라 많아서 둘 다 틀렸다 (12-12 실측). 모르면 None."""
+        import ctypes
+        from ctypes import wintypes as wt
+        now = time.time()
+        c = moon_px.get(pid)
+        if c and now - c[0] < 0.12:
+            return c[1]
+        h = MoonKeys.stream_window(pid)
+        if not h:
+            return False
+        u, g = ctypes.windll.user32, ctypes.windll.gdi32
+        vp = ctypes.c_void_p
+        r = wt.RECT()
+        if not u.GetWindowRect(vp(h), ctypes.byref(r)) or r.right - r.left < 16 or r.bottom - r.top < 16:
+            return None
+        W, H = r.right - r.left, r.bottom - r.top
+        g.CreateCompatibleDC.restype = g.CreateCompatibleBitmap.restype = g.SelectObject.restype = vp
+        u.GetDC.restype = vp
+        sdc = u.GetDC(None)
+        mdc, sm = g.CreateCompatibleDC(vp(sdc)), g.CreateCompatibleDC(vp(sdc))
+        bmp, sb = g.CreateCompatibleBitmap(vp(sdc), W, H), g.CreateCompatibleBitmap(vp(sdc), 16, 9)
+        res = None
+        try:
+            o1, o2 = g.SelectObject(vp(mdc), vp(bmp)), g.SelectObject(vp(sm), vp(sb))
+            if u.PrintWindow(vp(h), vp(mdc), 2):           # PW_RENDERFULLCONTENT — D3D 화면도 찍힘
+                g.SetStretchBltMode(vp(sm), 4)             # HALFTONE — 칸마다 평균
+                g.StretchBlt(vp(sm), 0, 0, 16, 9, vp(mdc), 0, int(H * 0.04), W, int(H * 0.92), 0x00CC0020)
+                g.GetPixel.restype = wt.DWORD
+                br = []
+                for y in range(9):
+                    for x in range(16):
+                        p0 = g.GetPixel(vp(sm), x, y)
+                        br.append(((p0 & 255) + (p0 >> 8 & 255) + (p0 >> 16 & 255)) / 3)
+                br.sort()
+                res = br[-8] - br[8] > 25                  # 칸마다 밝기가 다름 = 그림 (온통 검정·흰색이면 아직)
+            g.SelectObject(vp(mdc), vp(o1))
+            g.SelectObject(vp(sm), vp(o2))
+        finally:
+            for o in (bmp, sb):
+                g.DeleteObject(vp(o))
+            for d in (mdc, sm):
+                g.DeleteDC(vp(d))
+            u.ReleaseDC(None, vp(sdc))
+        moon_px[pid] = (now, res)
+        return res
+
+    def moon_ready(pid):
+        """고화질로 넘겨도 되나 = 화면 창이 있고 첫 화면도 받았다 (기록을 못 읽으면 창만 보고)."""
+        return bool(MoonKeys.stream_window(pid)) and moon_video(pid) is not False
+
+    def zoom(aid):
+        """두 번 누르면: 미리 연결된 고화질 화면을 바로 앞으로. 아직 준비 중이면 큰 창으로 먼저 보여주고 넘긴다."""
+        zw["n"] += 1                                       # 앞서 기다리던 다른 PC 는 그만 (F7·F8 연달아 — 지나간 PC 가 다시 튀어나오지 않게)
+        zw["wait"] = False
+        with lock:
+            a = next((x for x in st["agents"] if x["id"] == aid), None)
+        if not a or not a["online"]:
+            status.configure(text="%s — 지금 꺼져 있어 열 수 없습니다" % (a or {}).get("name", aid))
+            hold[0] = time.time() + 5
+            return
+        addr = a.get("addr", "")
+        smooth = (cfg["warm"] or cfg.get("smooth", True)) and os.path.exists(cfg["moonlight"]) \
+            and addr and addr != warm["mine"] and addr not in moon_failed and not vid_ok(a)   # TCP 화면이면 Moonlight 안 씀
+        pid = moon_alive(addr) if smooth else None
+        if addr and addr == hov["addr"]:                   # 마우스를 올려 미리 연결한 PC 를 연다 — 이제 끄지 않음
+            hov.update(addr=None, pid=None)
+        zw["t0"], zw["name"] = time.time(), a["name"]
+        if pid and moon_ready(pid):
+            log("열기", a["name"], "미리 연결돼 바로 고화질")
+            moon_show(pid)
+            status.configure(text="%s — 부드러운 화면 (Moonlight)" % a["name"])
+        elif pid and not big["win"] and moon_geo.get("last") and time.time() - warm["start"].get(addr, 0) < 8:
+            status.configure(text="%s — 여는 중…" % a["name"])      # 고화질이 거의 붙음 — 흐린 큰 창을 거치지 않고 바로
+            log("열기", a["name"], "고화질 붙기 기다림")
+            zw["wait"] = True
+            zoom_wait(a, pid, time.time(), 0.0, zw["n"])
+            return
+        else:
+            log("열기", a["name"], "큰 창 먼저" + ("" if smooth else " (고화질 없음)"))
+            big_open(a)
+            if smooth:
+                moon_open()
+            status.configure(text="%s — 큰 창에서 바로 조작하세요%s" % (
+                a["name"], " · 부드러운 화면 준비 중 (약 5초)" if smooth else ""))
+        hold[0] = time.time() + 5
+
+    moon_failed = set()                                    # Moonlight 가 안 붙는 PC (페어링 안 됨 등) — 바둑판을 다시 켤 때까지 큰 창만
+
+    zw = {"n": 0, "wait": False}                           # 고화질이 붙기를 기다리는 중 (번호가 바뀌면 그 기다림은 버림)
+
+    def zoom_wait(a, pid, t0, seen, n):
+        """미리 연결 중인 고화질이 1.2초 안에 붙으면 바로 그걸로 (흐린 큰 창 → 고화질 넘어가는 순간이 없게).
+        안 붙으면 예전처럼 큰 창 먼저."""
+        now = time.time()
+        if n != zw["n"]:                                   # 그새 다른 PC 로 넘어감
+            return
+        if big["win"] or "moonlight" not in MoonKeys.proc_name(pid):
+            zw["wait"] = False
+            if not big["win"]:
+                zoom(a["id"])
+            return
+        if moon_ready(pid):
+            seen = seen or now
+            if now - seen >= 0.1:                          # 첫 화면이 그려질 틈 (이제 첫 화면을 받은 걸 보고 오니 짧게)
+                zw["wait"] = False
+                moon_show(pid)
+                status.configure(text="%s — 부드러운 화면 (Moonlight)" % a["name"])
+                hold[0] = now + 5
+                return
+        elif now - t0 > float(cfg.get("hover_wait", 1.2)):
+            zw["wait"] = False
+            fp = moon_front()[0]                           # 보던 고화질은 치우고 큰 창으로
+            if fp and fp in opened.values():
+                moon_hide(fp)
+            big_open(a)
+            moon_open()
+            status.configure(text="%s — 큰 창에서 바로 조작하세요 · 부드러운 화면 준비 중" % a["name"])
+            hold[0] = now + 5
+            return
+        root.after(40, lambda: zoom_wait(a, pid, t0, seen, n))
+
+    # ── 칸에 마우스를 올려 두면 그 PC 고화질을 미리 연결 (두 번 누를 땐 이미 준비돼 바로 고화질) — 한 번에 1대, 안 열면 끔 ──
+    hov = {"job": None, "addr": None, "pid": None, "t": 0.0}
+
+    def hover_enter(aid):
+        if hov["job"]:
+            root.after_cancel(hov["job"])
+        hov["job"] = root.after(int(cfg.get("hover_ms", 300)), lambda: hover_go(aid))
+
+    def hover_leave():
+        if hov["job"]:
+            root.after_cancel(hov["job"])
+            hov["job"] = None
+
+    def hover_go(aid):
+        hov["job"] = None
+        if not cfg.get("hover_prefetch", True) or not os.path.exists(cfg["moonlight"]) or big["win"]:
+            return
+        with lock:
+            a = next((x for x in st["agents"] if x["id"] == aid), None)
+        addr = (a or {}).get("addr", "")
+        if not a or not a["online"] or not addr or addr == warm["mine"] or addr in moon_failed or addr not in moon_ok \
+                or vid_ok(a):
+            return                                         # 한 번이라도 잘 붙었던 PC 만 · TCP 화면 PC 는 미리 연결 안 함 (안 붙는 PC 는 오류 창이 뜰 수 있어서)
+        if moon_alive(addr):
+            return
+        if hov["addr"] and hov["addr"] != addr:
+            hover_drop()
+        hov.update(addr=addr, pid=moon_launch(addr), t=time.time())
+
+    def hover_drop():
+        """마우스만 올렸다가 안 연 미리 연결을 끈다 (보는 중·앞뒤 미리 연결이면 남긴다)."""
+        addr, pid = hov["addr"], hov["pid"]
+        hov.update(addr=None, pid=None)
+        if not addr or opened.get(addr) != pid or not moon_alive(addr):
+            return
+        if pid in (moon_front()[0], big.get("pid"), big.get("fade")) or addr in warm.get("keep", ()):
+            return
+        try:
+            os.kill(pid, 9)
+        except Exception:
+            pass
+        if addr in recent:
+            recent.remove(addr)
+
+    def moon_open():
+        """큰 창이 보고 있는 PC 의 고화질(Moonlight) — 준비됐으면 바로, 아니면 준비되는 대로 넘어간다."""
+        if not big["win"]:
+            return
+        with lock:
+            a = next((x for x in st["agents"] if x["id"] == big["aid"]), None)
+        addr = (a or {}).get("addr", "")
+        if not addr or addr == warm["mine"] or vid_ok(a):
+            return
+        if not os.path.exists(cfg["moonlight"]):
+            return
+        pid = moon_alive(addr) or moon_launch(addr)
+        if MoonKeys.stream_window(pid):
+            moon_show(pid)
+            return
+        big.update(pid=pid, seen=0.0, moon_t=time.time())
+        big["cap"].configure(fg="#ffd34d", text="%s — 바로 조작할 수 있습니다" % a["name"])
+
+    # ── 큰 창: 두 번 누르면 바로 뜨고, 마우스·키보드가 그 PC 로 바로 간다 ──
+    big = {"win": None}
+
+    # ── TCP 화면 (리모트티 방식): 게임 PC 가 동영상으로 압축해 TCP 로 — 받아서 풀고 큰 창에 바로 그린다 ──
+    #    F7·F8 이 바로 선명하게 넘어가게: 보는 PC 의 앞·뒤 PC 는 1초에 VID_IDLE 장씩 '미리 받기'로 이어 두었다가,
+    #    넘어가는 순간 60장으로 올리고 갖고 있던 마지막 장을 바로 그린다 (흐린 사진을 거치지 않음)
+    VID_IDLE = 4
+    vid = {"live": False, "bytes": 0, "info": {}, "ended": 0.0, "av": None, "t_draw": 0.0,
+           "streams": {}, "show": None, "ngen": 0}
+
+    def vid_ok(a):
+        """이 PC 를 TCP 화면으로 볼 수 있는지 (켜 둠 · 수신 PC 새 버전 · 이 PC 자신 아님 · 여기 PyAV 있음)."""
+        if not a or not cfg.get("vid", True) or ver_tuple(a.get("ver") or "0") < ver_tuple(VID_MIN):
+            return False
+        if not (st["stats"].get(a["id"]) or {}).get("av"):  # 그 PC 에 PyAV 가 아직 (까는 중·실패) — 예전 방식으로
+            return False
+        if a.get("addr") and a["addr"] == warm["mine"] or a["id"].upper() == socket.gethostname().upper():
+            return False
+        if vid["av"] is None:
+            try:
+                import av  # noqa: F401
+                vid["av"] = True
+            except ImportError:
+                vid["av"] = False
+                threading.Thread(target=lambda: vid.update(av=True if ensure_av() else None), daemon=True).start()
+        return bool(vid["av"])
+
+    def vid_draw(fr):
+        """푼 한 장을 창 크기에 맞춰 줄이고(늘리고) 윈도우가 창에 바로 그린다 — 받는 일꾼에서 (Tk 를 거치지 않음)."""
+        import ctypes
+        from ctypes import wintypes
+        if not big["win"]:
+            return
+        W, H = big["W"], big["H"]
+        r = min(W / fr.width, H / fr.height)
+        dw, dh = max(2, int(fr.width * r)), max(2, int(fr.height * r))
+        disp = ((W - dw) // 2, (H - dh) // 2, dw, dh)
+        if gpu_ok():                                       # 그래픽카드로 — CPU 로 줄이지 않고 화면 갱신에 맞춰 그린다 (리모트티와 같은 길)
+            gpu["job"] = (fr, disp, big["hwnd"], W, H)
+            if not gpu["th"]:
+                gpu["th"] = threading.Thread(target=gpu_run, daemon=True)
+                gpu["th"].start()
+            gpu["ev"].set()
+            big["disp"], big["drawn"], big["ar"] = disp, disp, fr.width / fr.height
+            big["n_draw"] += 1
+            vid["live"], vid["t_draw"] = True, time.time()
+            return
+        im = fr.reformat(width=dw, height=dh, format="bgra", interpolation="BICUBIC")
+        pl = im.planes[0]
+        if not vid.get("gdi"):                             # 저만의 gdi32 — JPEG 그리기가 같은 함수의 인자 모양을 바꿔 가끔 실패했다 (12-12 기록)
+            vid["gdi"], vid["usr"] = ctypes.WinDLL("gdi32"), ctypes.WinDLL("user32")
+        u, g = vid["usr"], vid["gdi"]
+        vp = ctypes.c_void_p
+        u.GetDC.restype, u.GetDC.argtypes = vp, [vp]
+        u.ReleaseDC.argtypes = [vp, vp]
+        g.PatBlt.argtypes = [vp] + [ctypes.c_int] * 4 + [wintypes.DWORD]
+        g.SetStretchBltMode.argtypes = [vp, ctypes.c_int]
+        g.StretchDIBits.argtypes = [vp] + [ctypes.c_int] * 8 + [vp, vp, wintypes.UINT, wintypes.DWORD]
+
+        class BIH(ctypes.Structure):
+            _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                        ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                        ("biSizeImage", wintypes.DWORD), ("x", ctypes.c_long), ("y", ctypes.c_long),
+                        ("used", wintypes.DWORD), ("imp", wintypes.DWORD)]
+        bi = BIH(ctypes.sizeof(BIH), pl.line_size // 4, -dh, 1, 32, 0, 0, 0, 0, 0, 0)
+        dc = u.GetDC(big["hwnd"])
+        if not dc:
+            return
+        try:
+            if disp != vid.get("drawn"):                   # 크기가 바뀌면 남은 테두리를 검게
+                g.PatBlt(dc, 0, 0, W, H, 0x00000042)
+            g.SetStretchBltMode(dc, 3)                     # 이미 창 크기로 맞춰 둠 — 그대로 옮기기만
+            g.StretchDIBits(dc, disp[0], disp[1], dw, dh, 0, 0, dw, dh, vp(pl.buffer_ptr), ctypes.byref(bi), 0, 0x00CC0020)
+        finally:
+            u.ReleaseDC(big["hwnd"], dc)
+        vid["drawn"] = disp
+        big["disp"], big["drawn"], big["ar"] = disp, disp, fr.width / fr.height
+        big["n_draw"] += 1
+        vid["live"], vid["t_draw"] = True, time.time()
+
+    gpu = {"ev": threading.Event(), "job": None, "th": None, "ok": None}
+
+    def gpu_ok():
+        """큰 화면을 그래픽카드로 그릴 수 있는지 — 처음에 한 번 확인 (SDL2 가 없으면 뒤에서 깔고 그동안은 예전 GDI)."""
+        if gpu["ok"] is None:
+            gpu["ok"] = False
+            threading.Thread(target=lambda: gpu.update(ok=ensure_sdl()), daemon=True).start()
+        return gpu["ok"]
+
+    def gpu_run():
+        """그래픽카드로 그리는 일꾼 — 큰 창 안에 그리기 전용 창을 하나 두고 Direct3D 로 그린다.
+        CPU 로 줄이지 않고(그래픽카드가 색 바꾸기·크기 맞추기) 모니터 갱신에 맞춰 내보낸다 → 찢김·들쭉날쭉 없음.
+        그 창은 꺼 둔 창이라 마우스·키는 원래 큰 창으로 그대로 간다. 받기 일꾼은 풀기만 하고 바로 다음 장을 받는다."""
+        import warnings
+        from ctypes import wintypes
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import sdl2
+        u, k, vp = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32"), ctypes.c_void_p
+        u.CreateWindowExW.restype = vp
+        u.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD] + [ctypes.c_int] * 4 + [vp] * 4
+        u.DestroyWindow.argtypes = u.IsWindow.argtypes = [vp]
+        u.ShowWindow.argtypes = [vp, ctypes.c_int]
+        u.SetWindowPos.argtypes = [vp, vp] + [ctypes.c_int] * 4 + [ctypes.c_uint]
+        u.GetWindowLongW.argtypes, u.SetWindowLongW.argtypes = [vp, ctypes.c_int], [vp, ctypes.c_int, ctypes.c_long]
+        k.GetModuleHandleW.restype = k.GetCurrentThread.restype = vp
+
+        class WC(ctypes.Structure):
+            _fields_ = [("style", ctypes.c_uint), ("proc", vp), ("cx", ctypes.c_int), ("wx", ctypes.c_int), ("inst", vp),
+                        ("icon", vp), ("cur", vp), ("bg", vp), ("menu", wintypes.LPCWSTR), ("name", wintypes.LPCWSTR)]
+        u.RegisterClassW.argtypes = [ctypes.POINTER(WC)]
+        wc = WC(0, ctypes.cast(u.DefWindowProcW, vp).value, 0, 0, k.GetModuleHandleW(None), None, None, None, None, "MoonViewGpu")
+        u.RegisterClassW(ctypes.byref(wc))                 # 바탕 칠하기 없음 · 큰 창(다른 일꾼)에 묻는 메시지 없음
+        sdl2.SDL_SetHint(b"SDL_RENDER_SCALE_QUALITY", b"linear")
+        sdl2.SDL_SetHint(b"SDL_VIDEO_ALLOW_SCREENSAVER", b"1")   # 모니터 절전을 막지 않게
+        if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO) != 0:
+            raise RuntimeError(sdl2.SDL_GetError())
+        k.SetThreadPriority(vp(k.GetCurrentThread()), 2)   # HIGHEST
+        P = ctypes.POINTER(ctypes.c_ubyte)
+        g = {"ch": None, "par": None, "win": None, "ren": None, "tex": None, "tsz": None, "csz": None, "vis": False}
+        ev = sdl2.SDL_Event()
+
+        def drop():
+            if g["tex"]:
+                sdl2.SDL_DestroyTexture(g["tex"])
+            if g["ren"]:
+                sdl2.SDL_DestroyRenderer(g["ren"])
+            if g["win"]:
+                sdl2.SDL_DestroyWindow(g["win"])
+            if g["ch"]:
+                u.DestroyWindow(g["ch"])
+            if g["par"]:
+                vid_prio(False)
+            g.update(ch=None, par=None, win=None, ren=None, tex=None, tsz=None, csz=None, vis=False)
+
+        try:
+            while gpu["ok"]:
+                gpu["ev"].wait(0.01)                       # 쉬는 동안에도 자주 깨어 그리기 창의 메시지를 처리한다 (큰 창이 기다리지 않게)
+                gpu["ev"].clear()
+                while sdl2.SDL_PollEvent(ctypes.byref(ev)):
+                    pass
+                job, gpu["job"] = gpu["job"], None
+                par = big["hwnd"] if big["win"] else None
+                live = bool(par and vid["live"])
+                if g["par"] and (g["par"] != par or not u.IsWindow(g["par"])):   # 큰 창이 닫히거나 바뀜
+                    drop()
+                if g["vis"] and not live:                  # TCP 화면이 아님(사진으로 보는 중) — 그리기 창을 치운다
+                    u.ShowWindow(g["ch"], 0)
+                    g.update(vis=False, lt=0.0, t0=time.perf_counter(), n=0, gap=0.0)
+                if not job or job[2] != par or not u.IsWindow(par):   # 닫히는 중인 창의 장은 버린다
+                    continue
+                fr, disp, hw, W, H = job
+                if not g["ch"]:
+                    u.SetWindowLongW(hw, -16, u.GetWindowLongW(hw, -16) | 0x02000000)   # 큰 창이 그리기 창 위에 덧칠하지 않게 (CLIPCHILDREN)
+                    g["ch"] = u.CreateWindowExW(0x4 | 0x20, "MoonViewGpu", None, 0x40000000 | 0x08000000 | 0x04000000,   # 자식 · 꺼 둠 · 형제 자르기
+                                                0, 0, W, H, vp(hw), None, None, None)
+                    if not g["ch"]:
+                        raise RuntimeError("그리기 창을 못 만듦")
+                    g["par"], g["csz"] = hw, (W, H)
+                    g["win"] = sdl2.SDL_CreateWindowFrom(vp(g["ch"]))
+                    g["ren"] = g["win"] and sdl2.SDL_CreateRenderer(g["win"], -1, sdl2.SDL_RENDERER_ACCELERATED | sdl2.SDL_RENDERER_PRESENTVSYNC)
+                    if not g["ren"]:
+                        raise RuntimeError(sdl2.SDL_GetError())
+                    sdl2.SDL_StopTextInput()
+                    ri = sdl2.SDL_RendererInfo()
+                    sdl2.SDL_GetRendererInfo(g["ren"], ctypes.byref(ri))
+                    log("그래픽카드로 그리기", ri.name.decode(), W, H)
+                    vid_prio(True)                         # 그리는 동안 이 바둑판이 게임 27개에 밀리지 않게 (CPU·그래픽카드 순서 한 칸 위)
+                if g["csz"] != (W, H):
+                    u.SetWindowPos(g["ch"], None, 0, 0, W, H, 0x4 | 0x10)
+                    g["csz"] = (W, H)
+                if fr.format.name not in ("yuv420p", "yuvj420p"):
+                    fr = fr.reformat(format="yuv420p")
+                if g["tsz"] != (fr.width, fr.height):
+                    if g["tex"]:
+                        sdl2.SDL_DestroyTexture(g["tex"])
+                    g["tex"] = sdl2.SDL_CreateTexture(g["ren"], sdl2.SDL_PIXELFORMAT_IYUV, sdl2.SDL_TEXTUREACCESS_STREAMING, fr.width, fr.height)
+                    if not g["tex"]:
+                        raise RuntimeError(sdl2.SDL_GetError())
+                    g["tsz"] = (fr.width, fr.height)
+                y, cu, cv = fr.planes
+                sdl2.SDL_UpdateYUVTexture(g["tex"], None, ctypes.cast(y.buffer_ptr, P), y.line_size,
+                                          ctypes.cast(cu.buffer_ptr, P), cu.line_size, ctypes.cast(cv.buffer_ptr, P), cv.line_size)
+                sdl2.SDL_SetRenderDrawColor(g["ren"], 0, 0, 0, 255)
+                sdl2.SDL_RenderClear(g["ren"])
+                sdl2.SDL_RenderCopy(g["ren"], g["tex"], None, sdl2.SDL_Rect(*disp))
+                if live and not g["vis"]:
+                    u.ShowWindow(g["ch"], 4)               # SHOWNOACTIVATE
+                    g["vis"] = True
+                sdl2.SDL_RenderPresent(g["ren"])
+                t = time.perf_counter()                    # 10초마다 실제로 화면에 낸 장 수 · 가장 긴 틈 (부드러움 확인용)
+                if g.get("lt"):
+                    g["gap"] = max(g.get("gap", 0.0), t - g["lt"])
+                g["lt"], g["n"] = t, g.get("n", 0) + 1
+                if t - g.setdefault("t0", t) >= 10:
+                    log("그래픽카드 그리기 10초: %.1f장/초 · 가장 긴 틈 %.0fms" % (g["n"] / (t - g["t0"]), g.get("gap", 0) * 1000))
+                    g.update(t0=t, n=0, gap=0.0)
+        except Exception as e:
+            log("그래픽카드 그리기 안 됨 — 예전 방식으로", repr(e)[:150])
+            gpu["ok"] = False
+        finally:
+            try:
+                drop()
+            except Exception:
+                pass
+            gpu["th"] = None
+
+    def vid_rate(stm, r):
+        """그 연결의 보내기 속도 (60 = 보는 중 · VID_IDLE = 미리 받기) — 게임 PC 에 바로 알린다."""
+        stm["rate"] = r
+        sk = stm.get("sock")
+        if sk:
+            try:
+                send_msg(sk, T_VID, json.dumps({"fps": r}).encode("utf-8"))
+            except Exception:
+                pass
+
+    def vid_close(stm):
+        stm["alive"] = False
+        if vid["streams"].get(stm["aid"]) is stm:
+            vid["streams"].pop(stm["aid"], None)
+        if vid["show"] is stm:
+            vid["show"], vid["live"] = None, False
+        sk = stm.get("sock")
+        if sk:
+            try:
+                sk.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+
+    def vid_open(aid, rate):
+        stm = {"aid": aid, "alive": True, "rate": rate, "sock": None, "last": None, "info": {}, "sent": rate}
+        vid["streams"][aid] = stm
+        threading.Thread(target=vid_run, args=(stm,), daemon=True).start()
+        return stm
+
+    def vid_stop():
+        """TCP 화면 모두 끊기 (큰 창 닫음 · 클라 하나만)."""
+        vid["ngen"] += 1
+        for stm in list(vid["streams"].values()):
+            vid_close(stm)
+        vid["show"], vid["live"] = None, False
+
+    def vid_start(a):
+        """그 PC 를 TCP 화면으로 — 미리 받아 둔 게 있으면 바로 그 장부터 (넘어가는 순간 선명)."""
+        prev = vid["show"]
+        stm = vid["streams"].get(a["id"])
+        if stm and not stm["alive"]:
+            stm = None
+        vid.update(bytes=0, info=(stm or {}).get("info") or {}, ended=0.0, drawn=None, live=False)
+        big["vid_on"], big["vid_retry"] = False, 0.0
+        if prev is not None and prev is not stm:
+            vid_rate(prev, VID_IDLE)                       # 보던 PC 는 미리 받기로 내림 (앞·뒤가 아니면 아래에서 끊음)
+        if stm:
+            vid["show"] = stm
+            vid_rate(stm, int(cfg.get("vid_fps") or 60))
+            stm["sum"] = {"aid": stm["aid"], "t0": time.time(), "pk": 0, "fr": 0, "gap": 0.0, "b": 0, "lt": 0.0, "g200": 0}
+            if stm["last"] is not None:
+                try:
+                    vid_draw(stm["last"])
+                except Exception as e:
+                    log("TCP 화면 그리기 오류", repr(e)[:120])
+            log("TCP 화면 미리 받아 둔 것으로 바로", a["name"])
+        else:
+            vid["show"] = vid_open(a["id"], int(cfg.get("vid_fps") or 60))
+        vid["ngen"] += 1
+        n = vid["ngen"]
+        root.after(1500, lambda: vid_neighbors(a["id"], n))   # 보는 화면이 먼저 붙은 다음에
+
+    def vid_neighbors(aid, n):
+        """보는 PC 의 앞·뒤 PC 만 미리 받기로 이어 두고 나머지는 끊는다."""
+        if n != vid["ngen"] or not big["win"] or not cfg.get("vid_pre", True):
+            return
+        lst = ordered()
+        ids = [x["id"] for x in lst]
+        want = set()
+        if aid in ids and len(ids) > 1:
+            i = ids.index(aid)
+            for j in (i - 1, i + 1):
+                x = lst[j % len(lst)]
+                if x["id"] != aid and vid_ok(x):
+                    want.add(x["id"])
+        for k, stm in list(vid["streams"].items()):
+            if stm is not vid["show"] and k not in want:
+                vid_close(stm)
+        for k in want:
+            if k not in vid["streams"]:
+                vid_open(k, VID_IDLE)
+
+    def vid_run(stm):
+        import av, select
+        s, aid = None, stm["aid"]
+        try:
+            s = socket.create_connection((cfg["hub"], cfg["port"]), timeout=10)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+            r0 = stm["rate"]
+            send_msg(s, T_HELLO, json.dumps({"role": "vview", "token": cfg["token"], "aid": aid, "ver": VERSION,
+                                             "kbps": int(cfg.get("vid_kbps") or 15000),
+                                             "fps": int(cfg.get("vid_fps") or 60), "rate": r0}).encode("utf-8"))
+            stm["sock"] = s
+            if not stm["alive"]:
+                return
+            if stm["rate"] != r0:                          # 붙는 사이에 보기 ↔ 미리 받기가 바뀜
+                vid_rate(stm, stm["rate"])
+            s.settimeout(30)
+            ctx = av.CodecContext.create("h264", "r")
+            ctx.thread_type = "SLICE"                      # 장 단위 여러 일꾼은 몇 장씩 늦게 나와서 안 씀
+            try:
+                ctx.flags |= int(av.codec.context.Flags.low_delay)
+            except Exception:
+                pass
+            last_draw = 0.0
+            while stm["alive"]:
+                typ, body = recv_msg(s)
+                now = time.time()
+                shown = vid["show"] is stm
+                sm = None
+                if shown:                                  # 보는 동안만 잰다 (미리 받다 넘어오면 vid_start 가 새로 만든다)
+                    sm = stm.get("sum")
+                    if sm is None:
+                        sm = stm["sum"] = {"aid": aid, "t0": now, "pk": 0, "fr": 0, "gap": 0.0, "b": 0, "lt": 0.0, "g200": 0}
+                if typ == T_VINFO:
+                    inf = json.loads(body.decode("utf-8"))
+                    if "stat" in inf:                      # 게임 PC 쪽 5초 속도 — 보는 중이면 가장 느렸던 것을 남긴다
+                        if sm is not None and inf["stat"].get("속도", 60) >= 30:
+                            sm["src"] = inf["stat"]
+                            if inf["stat"].get("찍기장", 99) < sm.get("src_min", {}).get("찍기장", 99):
+                                sm["src_min"] = inf["stat"]
+                        continue
+                    stm["info"] = inf
+                    if shown:
+                        vid["info"] = stm["info"]
+                    log("TCP 화면 받음", stm["info"], "" if shown else "(미리 받기)")
+                    continue
+                if typ != T_VID:
+                    continue
+                if shown:                                  # 멈춤 재기는 보는 중일 때만 — 앞 장과의 간격이 가장 길었던 것 · 0.2초 넘은 횟수
+                    if sm["lt"]:
+                        gp = now - sm["lt"]
+                        sm["gap"] = max(sm["gap"], gp)
+                        sm["g200"] += gp > 0.2
+                    sm["lt"] = now
+                    sm["pk"] += 1
+                    sm["b"] += len(body)
+                    vid["bytes"] += len(body)
+                frames = ctx.decode(av.Packet(body))
+                if not frames:
+                    continue
+                stm["last"] = frames[-1]
+                if shown:
+                    sm["fr"] += len(frames)
+                if not shown or not stm["alive"]:
+                    continue
+                if now - last_draw < 0.1 and select.select([s], [], [], 0)[0]:   # 밀려 있으면 그리기는 건너뛰고 따라잡는다
+                    continue
+                last_draw = now
+                try:
+                    vid_draw(frames[-1])
+                except Exception as e:
+                    log("TCP 화면 그리기 오류", repr(e)[:120])
+        except Exception as e:
+            if stm["alive"]:
+                log("TCP 화면 끊김", repr(e)[:120])
+        finally:
+            try:
+                if s:
+                    s.close()
+            except Exception:
+                pass
+            vid_sum_log(stm)
+            if vid["streams"].get(aid) is stm:
+                vid["streams"].pop(aid, None)
+            if vid["show"] is stm and stm["alive"]:        # 보던 화면이 끊김 — big_tick 이 사진으로 이어 보다 다시 붙인다
+                vid["show"], vid["live"], vid["ended"] = None, False, time.time()
+            stm["alive"] = False
+
+    def vid_sum_log(stm=None):
+        stm = stm or vid["show"]
+        sm = stm.pop("sum", None) if stm else None
+        if not sm or not sm["pk"]:
+            return
+        dt = max(0.1, sm["lt"] - sm["t0"])
+        with lock:
+            nm = next((x["name"] for x in st["agents"] if x["id"] == sm["aid"]), sm["aid"])
+        log("TCP 화면 통계", nm, "%.0f초 · 받은 장 %d (%.0f장/초) · 평균 %.1fMb/s · 가장 긴 멈춤 %.2f초 · 0.2초 넘는 멈춤 %d번" % (
+            dt, sm["fr"], sm["fr"] / dt, sm["b"] * 8 / dt / 1e6, sm["gap"], sm["g200"]),
+            *(["· 게임 PC 마지막 5초", sm["src"], "· 가장 느린 5초", sm.get("src_min")] if sm.get("src") else []))
+
+    def send_input(**ev):
+        if os.environ.get("MOONVIEW_TEST_GHOST"):          # 안 보이는 점검 중엔 조작을 절대 안 보냄
+            return
+        s = st["sock"]
+        if s and big["win"] and big["ctl"]:
+            ev["id"] = big["aid"]
+            try:
+                with slock:
+                    send_msg(s, T_INPUT, json.dumps(ev).encode("utf-8"))
+            except Exception:
+                pass
+            if copy["on"] and ev.get("t") in ("d", "u") and "x" in ev and not big.get("crop"):   # [메인 복사]
+                copy_send(big["aid"], ev["t"], ev.get("b"), ev["x"], ev["y"])
+
+    def release_all():
+        """창을 떠나거나 닫을 때 누르고 있던 키·버튼을 떼 준다 (상대 PC 에서 눌린 채로 남지 않게)."""
+        if not big["win"]:
+            return
+        for vk in list(big["keys"]):
+            send_input(t="k", v=vk, d=0)
+        for b in list(big["btns"]):
+            send_input(t="u", b=b)
+        big["keys"].clear()
+        big["btns"].clear()
+
+    def big_unlayer(win):
+        """다 보였으면 '투명 처리 창'(LAYERED) 표시를 뗀다 — Tk 는 -alpha 1.0 이어도 남겨 두어
+        그릴 때마다 한 번 더 복사·맨 위 띠와 겹침 순서가 흔들렸다 (12-13 사장님 큰 창 0x80000 확인)."""
+        if os.environ.get("MOONVIEW_TEST_GHOST"):
+            return
+        try:
+            import ctypes
+            win.attributes("-alpha", 1.0)
+            u_ = ctypes.windll.user32
+            h_ = int(win.wm_frame(), 16)
+            u_.SetWindowLongW(h_, -20, u_.GetWindowLongW(h_, -20) & ~0x00080000)
+            u_.RedrawWindow(h_, None, None, 0x1 | 0x4 | 0x80 | 0x400)
+        except Exception:
+            pass
+
+    def big_close():
+        release_all()
+        vid_stop()
+        if big["win"]:
+            try:                                           # 내가 옮겨 둔 자리·크기를 기억 — 다음에도 거기에 뜬다
+                w = big["win"]
+                zoomed = w.state() == "zoomed"
+                if zoomed:
+                    w.state("normal")
+                cfg["big_geo"] = [w.geometry(), zoomed]
+                save_cfg_items({"big_geo": cfg["big_geo"]})
+            except Exception:
+                pass
+            try:                                           # 없애지 않고 숨겨 둔다 — 다음에 다른 PC 를 열 때 이 창을 다시 써서 F7·F8 처럼 바로 (12-13 사용자 요청)
+                big["win"].withdraw()
+                big["spare"] = big["win"]
+            except Exception:
+                try:
+                    big["win"].destroy()
+                except Exception:
+                    pass
+        big["win"] = None
+        send_focus(None)
+
+    def on_screen(geo):
+        """그 자리가 지금 켜져 있는 모니터 안인지 (모니터를 빼서 화면 밖으로 사라지지 않게)."""
+        import re, ctypes
+        from ctypes import wintypes
+        m = re.match(r"(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)", str(geo))
+        if not m:
+            return False
+        w, h, x, y = (int(v.replace("+", "")) for v in m.groups())
+        pt = wintypes.POINT(x + w // 2, y + 15)
+        return bool(ctypes.windll.user32.MonitorFromPoint(pt, 0))   # MONITOR_DEFAULTTONULL
+
+    def big_caption(a):
+        me = a.get("addr") and a["addr"] == warm["mine"] or a["id"].upper() == socket.gethostname().upper()
+        if me:                                             # 지금 이 PC 자신 — 조작하면 마우스가 제멋대로 움직인다
+            return False, "%s — 지금 쓰고 있는 이 PC 자신이라 보기만 됩니다" % a["name"], "#ff8080"
+        if not a.get("ver"):                               # 옛 버전 수신 — 조작을 못 받는다
+            return False, "%s — 이 PC 는 옛 버전이라 조작이 안 됩니다 (그 PC 에서 업데이트 한 줄 실행)" % a["name"], "#ff8080"
+        return True, "%s — 바로 조작할 수 있습니다 (창 제목줄을 두 번 누르면 더 크게)" % a["name"], "#ffd34d"
+
+    def big_switch(a):
+        """열려 있는 큰 창에서 다른 PC 로 바로 넘어간다 — 창을 새로 만들지 않아 끌어오는 느낌이 없다."""
+        release_all()
+        ctl, txt, fg = big_caption(a)
+        big["win"].title(txt if not ctl else "%s — MoonView" % a["name"])   # 윗줄이 없으니 안내는 제목줄에
+        big["cap"].configure(text=txt, fg=fg)
+        zb = big["zbtn"]
+        zb.configure(text="🔍 클라 하나만", bg="#1f6feb")
+        if ctl and not zb.winfo_ismapped():
+            zb.pack(side="right", padx=4, pady=2, before=big["stat"])
+        elif not ctl:
+            zb.pack_forget()
+        with lock:
+            first = st["thumbs"].get(a["id"])              # 큰 화면이 오기 전엔 작은 그림이라도 즉시
+            st["big"] = None
+        big["lbl"].configure(cursor="")
+        big.update(aid=a["id"], name=a["name"], pid=None, seen=0.0, got_big=False, last_th=first, ctl=ctl,
+                   crop=False, txt=txt, last_im=None, drawn=None, req=0, vid_on=False, vid_retry=0.0)
+        if vid_ok(a):
+            vid_start(a)                                   # 미리 받아 둔 앞·뒤 PC 면 바로 선명하게
+        else:
+            vid_stop()
+        if first:
+            big_show(first)
+        want_size(now=True)
+        big["lbl"].focus_force()
+
+    def big_open(a):
+        if big["win"] and big["aid"] == a["id"]:           # 이미 열려 있으면 앞으로만
+            big["win"].deiconify()
+            big["win"].lift()
+            big["lbl"].focus_force()
+            return
+        if big["win"]:                                     # 다른 PC 로 — 창은 그대로, 내용만 바로 바꾼다 (리모트티처럼)
+            big_switch(a)
+            return
+        sp, big["spare"] = big.get("spare"), None
+        try:
+            sp = sp if sp is not None and sp.winfo_exists() else None
+        except Exception:
+            sp = None
+        if sp is not None:                                 # 닫을 때 숨겨 둔 큰 창을 다시 쓴다 — 새로 만들지 않아 바로 뜬다
+            big["win"] = sp
+            big_switch(a)
+            if not big.get("full"):
+                big_full(sp, True)                         # 열 때는 언제나 모니터 전체 (12-12 사용자 지시)
+            sp.deiconify()
+            sp.lift()
+            big_unlayer(sp)
+            try:
+                MoonKeys.force_front(int(sp.wm_frame(), 16))
+            except Exception:
+                pass
+            if not os.environ.get("MOONVIEW_TEST_GHOST"):
+                big["lbl"].focus_force()
+            log("열기 — 숨겨 둔 큰 창을 다시 씀", a["name"])
+            return
+        big_close()
+        W, H = (int(x) for x in stream_size().lower().split("x"))
+        # 바둑판이 있는 모니터 한가운데에 (모니터가 둘이어도 메인 모니터로 튀지 않게)
+        rx, ry, rw, rh = root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height()
+        W, H = min(W, rw - 20), min(H, rh - 90)
+        win = tk.Toplevel(root, bg="#000")
+        try:                                               # 그림이 그려질 때까지 투명 — 안 그러면 검은 창이 먼저 번쩍했다가 바둑판이 비쳤다가 그림이 나온다 (12-12 녹화로 확인)
+            win.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        win.title("%s — MoonView" % a["name"])
+        fp = moon_front()[0]                               # 고화질에서 넘어왔으면 그 창의 최신 자리부터
+        if fp and fp in opened.values():
+            moon_rect(MoonKeys.stream_window(fp))
+        geo = cfg.get("big_geo")
+        lm, dl = moon_geo.get("last"), moon_geo.get("delta")
+        if lm:                                             # 고화질(Moonlight)을 보던 자리·크기 그대로 — 넘어가도 단추·그림 자리가 안 바뀐다
+            b = moon_geo.get("b") or (0, 0, 0, 0)          # 큰 창 그림 칸 = Moonlight 창에서 테두리를 뺀 크기 (그래야 겹칠 때 크기가 안 바뀜)
+            dl = dl or (0, 0, -(b[0] + b[2]), -(b[1] + b[3]))   # 차이를 아직 못 쟀어도 (큰 창을 최대화해 두면 못 잼) 보던 모니터로 — 예전엔 지난 큰 창 자리(다른 모니터)로 떴다
+            g = "%dx%d+%d+%d" % (lm[2] + dl[2], lm[3] + dl[3], lm[0] + dl[0], lm[1] + dl[1])   # '+-2567' 꼴 — '%+d' 는 '-2567' 이 되어 Tk 가 '오른쪽 끝에서'로 읽어 다른 모니터로 갔다
+            if on_screen(g):
+                geo = [g, False]
+        big["full"] = False
+        tgt = None
+        # 12-12 사용자: "PC 하나 누르면 화면 전체로, 작업 표시줄까지 다 차지" — 언제나 그 모니터 전체 (테두리·제목줄 없이)
+        cx, cy = rx + rw // 2, ry + rh // 2                # 모니터 = 지난번 큰 창이 있던 모니터, 없으면 바둑판이 있는 모니터
+        if geo and on_screen(geo[0]):
+            try:
+                import re
+                gw, gh, gx, gy = (int(v) for v in re.match(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", geo[0]).groups())
+                cx, cy = gx + gw // 2, gy + gh // 2
+            except Exception:
+                pass
+        tgt = mon_rect_at(cx, cy)                          # 화면 밖에서 모양과 첫 그림을 다 갖춘 뒤 한 번에 제자리로 (제자리에서 만들면 번쩍였다)
+        if tgt:
+            win.geometry("%dx%d+%d+%d" % (tgt[2], tgt[3], -20000, -20000))
+        else:
+            win.geometry("%dx%d+%d+%d" % (W, H, rx + (rw - W) // 2, ry + max(0, (rh - H) // 2 - 20)))
+            big_full(win, True)
+        win.protocol("WM_DELETE_WINDOW", big_close)
+        try:
+            win.update_idletasks()
+            MoonKeys.no_anim(int(win.wm_frame(), 16))
+        except Exception:
+            pass
+        if tgt:
+            big_full(win, True, mr=tgt, park=True)         # 화면 밖에서 테두리 떼고 모니터 크기로
+        top = tk.Frame(win, bg="#2b2d31")                  # 이름·단추 줄은 안 보인다 (같은 단추가 떠 있는 띠에 있음) — 화면을 넓게
+        ctl, txt, fg = big_caption(a)
+        if not ctl:
+            win.title(txt)                                 # 윗줄이 없으니 '조작 안 됨' 안내는 제목줄에
+        cap = tk.Label(top, bg="#2b2d31", fg=fg, font=("맑은 고딕", 10, "bold"), anchor="w", padx=8, text=txt)
+        cap.pack(side="left", fill="x", expand=True)
+        tk.Button(top, text="✕ 닫기", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
+                  command=big_close).pack(side="right", padx=4, pady=2)
+        zbtn = tk.Button(top, text="🔍 클라 하나만", font=("맑은 고딕", 10, "bold"), bg="#1f6feb", fg="#fff",
+                         relief="flat", command=lambda: toggle_crop())
+        if ctl:
+            zbtn.pack(side="right", padx=4, pady=2)
+        stat = tk.Label(top, bg="#2b2d31", fg="#8b949e", font=("맑은 고딕", 9), padx=6)
+        stat.pack(side="right")
+        lbl = tk.Frame(win, bg="#000", bd=0, takefocus=1)     # 그림은 윈도우가 이 칸에 직접 그린다 (빠름)
+        lbl.pack(fill="both", expand=True)
+        with lock:
+            first = st["thumbs"].get(a["id"])              # 큰 화면이 오기 전엔 작은 그림이라도 즉시
+            st["big"] = None
+        big.update(win=win, lbl=lbl, cap=cap, aid=a["id"], name=a["name"], pid=None, seen=0.0, W=W, H=H,
+                   photo=None, got_big=False, last_th=first, disp=(0, 0, 1, 1), ar=16 / 9, req=0,
+                   req_job=None, mv=0.0, keys=set(), btns=set(), chk=0.0, ctl=ctl, crop=False,
+                   zbtn=zbtn, txt=txt, stat=stat, hwnd=lbl.winfo_id(), last_im=None, drawn=None,
+                   n_draw=0, n_t=time.time(), vid_on=False, vid_retry=0.0)
+        try:                                               # 이 창은 '원격 화면' 표시 — 집 PC 런처가 F11 등 단축키를 여기서 누른 건 게임 PC 몫으로 보고 자기는 안 한다
+            import ctypes
+            u_ = ctypes.WinDLL("user32")
+            u_.GetAncestor.restype, u_.GetAncestor.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_uint]
+            u_.SetPropW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_void_p]
+            u_.SetPropW(u_.GetAncestor(big["hwnd"], 2), "MoonViewRemote", 1)
+        except Exception:
+            pass
+        if vid_ok(a):
+            vid_start(a)
+
+        def pos(e, clamp=False):
+            ox, oy, dw, dh = big["disp"]
+            x, y = (e.x - ox) / dw, (e.y - oy) / dh
+            if not (0 <= x <= 1 and 0 <= y <= 1):
+                if not clamp:
+                    return None
+                x, y = min(1.0, max(0.0, x)), min(1.0, max(0.0, y))
+            return round(x, 5), round(y, 5)
+
+        def on_move(e):
+            now = time.time()
+            if now - big["mv"] < 0.008:                    # 1초에 125번까지 (30번이면 마우스가 뚝뚝 끊겨 따라왔다)
+                return
+            p = pos(e)
+            if p:
+                big["mv"] = now
+                send_input(t="m", x=p[0], y=p[1])
+
+        def on_down(e):
+            lbl.focus_set()
+            p = pos(e)
+            if p and e.num in BTN:
+                big["btns"].add(e.num)
+                send_input(t="d", b=e.num, x=p[0], y=p[1])
+
+        def on_up(e):
+            if e.num in big["btns"]:
+                big["btns"].discard(e.num)
+                p = pos(e, True)
+                send_input(t="u", b=e.num, x=p[0], y=p[1])
+
+        def on_key(e, down):
+            if e.keycode in hot_held:                      # 단축키로 쓴 키를 뗄 때 — 그 PC 로 안 보낸다
+                if not down:
+                    hot_held.discard(e.keycode)
+                return "break"
+            if down and not cfg.get("hotkeys_off") and e.keycode not in MOD_KEYS:
+                acts = hk_find(hk, e.keycode, cur_mods())
+                if acts:                                   # [환경 설정] 단축키 — 그 PC 로 안 보내고 여기서 처리
+                    hot_held.add(e.keycode)
+                    root.after(0, lambda: hot(acts, "big"))
+                    return "break"
+            vk = e.keycode & 0xFF
+            if vk:
+                (big["keys"].add if down else big["keys"].discard)(vk)
+                send_input(t="k", v=vk, d=1 if down else 0)
+            return "break"                                 # 이 창에서는 키를 쓰지 않고 그 PC 로만
+
+        def on_size(e):
+            if (e.width, e.height) != (big["W"], big["H"]) and e.width > 20 and e.height > 20:
+                big["W"], big["H"] = e.width, e.height
+                want_size()
+                paint(True)
+                tb["t"] = 0.0                              # 창 크기를 바꾸는 동안에도 띠가 바로 따라오게 (끄는 동안 띠가 엉뚱한 데 남아 사라진 것처럼 보였다)
+                tb_tick()
+
+        for ev in ("<Motion>", "<B1-Motion>", "<B2-Motion>", "<B3-Motion>"):
+            lbl.bind(ev, on_move)
+        lbl.bind("<ButtonPress>", on_down)
+        lbl.bind("<ButtonRelease>", on_up)
+        lbl.bind("<MouseWheel>", lambda e: send_input(t="w", d=e.delta))
+        lbl.bind("<Configure>", on_size)
+        lbl.bind("<Expose>", lambda e: paint(True))
+        win.bind("<KeyPress>", lambda e: on_key(e, True))
+        win.bind("<KeyRelease>", lambda e: on_key(e, False))
+        win.bind("<FocusOut>", lambda e: release_all() if e.widget is win or e.widget is lbl else None)
+        no_ime(win)
+        if first:
+            big_show(first)
+        lbl.focus_force()
+        want_size(now=True)
+
+        def reveal(n=0):                                   # 자리·크기가 잡히고 그림이 한 번 그려진 다음에 보이게
+            if big["win"] is not win:
+                return
+            try:
+                win.update_idletasks()
+                if big.get("last_im") is None and n < 6:   # 그림이 아직 없으면 조금 더 (최대 0.3초)
+                    root.after(50, lambda: reveal(n + 1))
+                    return
+                if tgt:                                    # 화면 밖에서 다 갖췄으니 이제 제자리로 (아직 투명)
+                    import ctypes
+                    ctypes.windll.user32.SetWindowPos(int(win.wm_frame(), 16), 0, tgt[0], tgt[1], tgt[2], tgt[3], 0x0004 | 0x0010)
+                    win.update_idletasks()
+                    win.update()                           # 옮긴 자리에서 칸이 다시 그려지는 걸(검은 바탕) 투명할 때 끝내 둔다
+                paint(True)
+                win.attributes("-alpha", 0.0 if os.environ.get("MOONVIEW_TEST_GHOST") else 1.0)   # 점검 중엔 안 보이게
+                big_unlayer(win)
+                if tgt:
+                    lbl.focus_force()
+            except Exception:
+                pass
+        root.after(40, reveal)
+
+    def toggle_crop():
+        """클라 하나만 크게·빠르게 ↔ 화면 전체. 고르는 클라 = 그 PC 에서 마우스가 마지막으로 있던 클라."""
+        if not big["win"]:
+            return
+        big["crop"] = not big["crop"]
+        release_all()
+        if big["crop"]:
+            big["zbtn"].configure(text="🖥 전체 화면", bg="#3a3d44")
+            big["cap"].configure(text="%s — 클라 하나만 (마우스가 있던 클라 · 다른 클라는 [전체 화면] → 그 클라에 "
+                                      "마우스 → 다시 [클라 하나만])" % big["name"])
+        else:
+            big["zbtn"].configure(text="🔍 클라 하나만", bg="#1f6feb")
+            big["cap"].configure(text=big["txt"])
+        big["req"] = 0
+        if big["crop"]:                                    # 클라 하나만은 예전 사진 방식으로 (TCP 화면은 화면 전체)
+            vid_stop()
+            big["vid_on"], big["vid_retry"] = False, 0.0
+        else:
+            big["vid_retry"] = time.time()                 # 전체로 돌아오면 TCP 화면 다시
+        want_size(now=True)
+
+    def want_size(now=False):
+        """창 크기에 딱 맞는 폭으로 보내 달라고 한다 (보는 쪽에서 다시 줄이지 않아도 되게)."""
+        if not big["win"] or big.get("vid_on") or vid["live"]:   # TCP 화면 중엔 사진을 안 받는다
+            return
+        if big["req_job"]:
+            root.after_cancel(big["req_job"])
+            big["req_job"] = None
+        w = int(min(big["W"], big["H"] * big["ar"]))
+        if abs(w - big["req"]) < 8:
+            return
+        if now:
+            big["req"] = w
+            send_focus(big["aid"], w)
+        else:
+            big["req_job"] = root.after(250, lambda: want_size(now=True))
+
+    def gdi_draw(hwnd, im, ox, oy, dw, dh, clear):
+        """그림을 윈도우가 창에 바로 그린다 (Tk 그림판을 거치지 않아 한 장에 수 ms)."""
+        import ctypes
+        from ctypes import wintypes
+        u, g = ctypes.windll.user32, ctypes.windll.gdi32
+        vp = ctypes.c_void_p
+        u.GetDC.restype, u.GetDC.argtypes = vp, [vp]
+        u.ReleaseDC.argtypes = [vp, vp]
+        g.SetStretchBltMode.argtypes = [vp, ctypes.c_int]
+        g.SetBrushOrgEx.argtypes = [vp, ctypes.c_int, ctypes.c_int, vp]
+        g.PatBlt.argtypes = [vp] + [ctypes.c_int] * 4 + [wintypes.DWORD]
+        g.StretchDIBits.argtypes = [vp] + [ctypes.c_int] * 8 + [ctypes.c_char_p, vp, wintypes.UINT, wintypes.DWORD]
+
+        class BIH(ctypes.Structure):
+            _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                        ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                        ("biSizeImage", wintypes.DWORD), ("x", ctypes.c_long), ("y", ctypes.c_long),
+                        ("used", wintypes.DWORD), ("imp", wintypes.DWORD)]
+
+        data = im.tobytes("raw", "BGRX")
+        bi = BIH(ctypes.sizeof(BIH), im.width, -im.height, 1, 32, 0, 0, 0, 0, 0, 0)
+        dc = u.GetDC(hwnd)
+        try:
+            if clear:                                      # 크기·비율이 바뀌면 남은 테두리를 검게
+                g.PatBlt(dc, 0, 0, big["W"], big["H"], 0x00000042)
+            g.SetStretchBltMode(dc, 4)                     # HALFTONE — 글자가 깨지지 않게
+            g.SetBrushOrgEx(dc, 0, 0, None)
+            g.StretchDIBits(dc, ox, oy, dw, dh, 0, 0, im.width, im.height, data, ctypes.byref(bi), 0, 0x00CC0020)
+        finally:
+            u.ReleaseDC(hwnd, dc)
+
+    def paint(clear=False):
+        if vid["live"]:                                    # TCP 화면이 그리는 중 — 사진으로 덮지 않는다
+            return
+        im = big.get("last_im") if big["win"] else None
+        if im is None:
+            return
+        r = min(big["W"] / im.width, big["H"] / im.height)
+        dw, dh = max(1, int(im.width * r)), max(1, int(im.height * r))
+        disp = ((big["W"] - dw) // 2, (big["H"] - dh) // 2, dw, dh)
+        clear = clear or disp != big["drawn"]
+        big["disp"] = big["drawn"] = disp
+        try:
+            gdi_draw(big["hwnd"], im, disp[0], disp[1], dw, dh, clear)
+        except Exception:
+            pass
+
+    def big_show(jpg):
+        try:
+            im = Image.open(io.BytesIO(jpg))
+            ar = im.width / im.height
+            if abs(ar - big["ar"]) > 0.01:
+                big["ar"] = ar
+                want_size()
+            if im.mode != "RGB":
+                im = im.convert("RGB")
+            big["last_im"] = im
+            paint()
+            big["n_draw"] += 1
+        except Exception:
+            pass
+
+    def big_cursor(data):
+        """그 PC 의 마우스 모양을 큰 창에도 — Moonlight 로 넘어가도 모양이 안 바뀌게."""
+        import tempfile, zlib
+        if not cfg.get("moon_cur_shape", False):          # 12-12 사용자: '크게 하지 말고 내가 쓰는 마우스 그대로' — 모양 안 바꿈
+            return
+        if not data:
+            big["lbl"].configure(cursor="none")            # 게임이 마우스를 직접 그림 — 화면 속 마우스만
+            return
+        path = os.path.join(tempfile.gettempdir(), "moonview_cur_%08x.cur" % zlib.crc32(data))
+        if not os.path.exists(path):
+            with open(path, "wb") as fp:
+                fp.write(data)
+        big["lbl"].configure(cursor=("@" + path.replace("\\", "/"),))
+        mcur["shape"][big["aid"]] = path                   # Moonlight 로 넘어가도 이 모양을 쓰게
+
+    # ── Moonlight 화면의 마우스: 원격이 영상에 그려 보내는 마우스는 영상만큼 늦다 (누르는 자리와 어긋남) ──
+    #    → Moonlight 가 맨 앞이 되면 한 번 Ctrl+Alt+Shift+C(내 마우스 바로 보이기) · N(원격 마우스 숨기기)를 누르고,
+    #      내 마우스 화살표를 그 PC 의 게임 마우스 모양으로 잠시 바꿔 둔다 (Moonlight 에서 벗어나면 원래대로)
+    mcur = {"shape": {}, "keys": set(), "front": {}, "on": None}
+
+    def moon_cursor_tick():
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        if not cfg.get("moon_local_cursor", True):
+            return
+        p = wintypes.DWORD()
+        u.GetWindowThreadProcessId(u.GetForegroundWindow(), ctypes.byref(p))
+        pid = p.value
+        addr = next((a for a, x in opened.items() if x == pid), None)
+        if not addr or not MoonKeys.stream_window(pid):
+            mcur["front"].clear()
+            if mcur["on"]:
+                sys_cursor_restore()
+                mcur["on"] = None
+            return
+        now = time.time()
+        t0 = mcur["front"].setdefault(pid, now)
+        busy = any(u.GetAsyncKeyState(b) & 0x8000 for b in (0x01, 0x02, 0x04))   # 마우스를 누르고 있으면 기다림
+        if pid not in mcur["keys"] and now - t0 > 0.4 and not busy:   # 화면이 붙고 조금 뒤 한 번만 (다시 누르면 꺼지므로)
+            mcur["keys"].add(pid)
+            for key in (0x43, 0x4E):                        # C, N
+                for vk in (0x11, 0x12, 0x10, key):
+                    u.keybd_event(vk, 0, 0, 0)
+                for vk in (key, 0x10, 0x12, 0x11):
+                    u.keybd_event(vk, 0, 2, 0)
+            log("Moonlight 마우스 바로 보이기", addr)
+        with lock:
+            ag = next((x for x in st["agents"] if x.get("addr") == addr), None)
+        path = mcur["shape"].get((ag or {}).get("id")) if cfg.get("moon_cur_shape", False) else None   # 기본: 내 마우스 그대로
+        if mcur["on"] and not path:
+            sys_cursor_restore()
+            mcur["on"] = None
+        if path and mcur["on"] != path and os.path.exists(path):
+            u.LoadCursorFromFileW.restype = ctypes.c_void_p
+            h = u.LoadCursorFromFileW(path)
+            if h and u.SetSystemCursor(ctypes.c_void_p(h), 32512):    # OCR_NORMAL (화살표)
+                mcur["on"] = path
+
+    def big_tick():
+        if not big["win"]:
+            return
+        with lock:
+            b, st["big"] = st["big"], None
+            th = st["thumbs"].get(big["aid"])
+            c, st["cur"] = st.get("cur"), None
+        if c and c[0] == big["aid"]:
+            try:
+                big_cursor(c[1])
+            except Exception as ex:
+                log("마우스 모양 오류", repr(ex))
+        now = time.time()
+        if vid["live"] and not big.get("vid_on"):          # TCP 화면 첫 장이 그려짐 — 사진은 그만 (게임 PC 회선을 화면 혼자 쓰게)
+            big["vid_on"] = True
+            send_focus(big["aid"], 0)
+            big["req"] = 0
+            status.configure(text="%s — TCP 화면 (%s)" % (big["name"], vid["info"].get("enc", "")))
+            hold[0] = now + 5
+        elif big.get("vid_on") and not vid["live"]:        # TCP 화면이 끊김 — 사진으로 이어 보다가 3초 뒤 다시
+            big["vid_on"], big["vid_retry"] = False, now + 3
+            want_size(now=True)
+        if big.get("vid_retry") and now >= big["vid_retry"] and not vid["live"] and not big.get("crop"):
+            big["vid_retry"] = 0.0
+            with lock:
+                a = next((x for x in st["agents"] if x["id"] == big["aid"]), None)
+            if a and a.get("online") and vid_ok(a):
+                vid_start(a)
+        if vid["live"]:
+            pass
+        elif b and b[0] == big["aid"]:
+            big["got_big"] = True
+            big_show(b[1])
+        elif th and th is not big.get("last_th") and not big.get("got_big"):
+            big["last_th"] = th                            # 옛 수신 PC (큰 화면 못 보냄) — 작은 그림으로라도
+            big_show(th)
+        if time.time() - big["n_t"] >= 1:                  # 1초에 몇 장 그렸는지 큰 창 위에 보여 준다
+            dt = time.time() - big["n_t"]
+            if vid["live"]:
+                big["stat"].configure(text="TCP %d장/초 · %.1fMb" % (round(big["n_draw"] / dt), vid["bytes"] * 8 / dt / 1e6))
+            else:
+                big["stat"].configure(text="%d장/초" % round(big["n_draw"] / dt))
+            vid["bytes"] = 0
+            big["n_draw"], big["n_t"] = 0, time.time()
+        now, pid = time.time(), big["pid"]
+        if not pid or now - big["chk"] < 0.25:             # 고화질(Moonlight)이 준비되면 그쪽으로 넘긴다
+            return
+        big["chk"] = now
+        sw = MoonKeys.stream_window(pid)
+        if sw and big.get("sw_pid") != pid:
+            big["sw_pid"], big["sw_t"] = pid, now
+        if sw and moon_video(pid) is False and now - big["sw_t"] < 12:
+            return                                         # 창은 떴지만 첫 화면이 아직 — 넘기면 검은 화면 (큰 창 사진은 계속 받는다)
+        if sw:                                             # Moonlight 가 화면을 받기 시작
+            if not big["seen"]:
+                big["seen"] = now
+                send_focus(None)                           # 큰 사진 그만 — 게임 PC 회선을 고화질 혼자 쓰게 (같이 올리면 넘쳐서 흐려지고 끊김)
+                big["req"] = 0
+            elif now - big["seen"] > 0.25 and not big["btns"]:   # 끌기 도중엔 안 넘긴다 (0.4→0.25초: 조금이라도 빨리 고화질로)
+                moon_show(pid)
+                status.configure(text="고화질(Moonlight) 화면으로 넘어갔습니다")
+                hold[0] = now + 5
+        elif "moonlight" not in MoonKeys.proc_name(pid) or now - big.get("moon_t", now) > 30:
+            if "moonlight" in MoonKeys.proc_name(pid):     # 30초가 지나도 화면이 안 옴 (페어링 안 됨 등) — 끄고 큰 창으로 계속
+                try:
+                    os.kill(pid, 9)
+                except Exception:
+                    pass
+            with lock:
+                a = next((x for x in st["agents"] if x["id"] == big["aid"]), None)
+            if a and a.get("addr"):
+                moon_failed.add(a["addr"])
+            big["pid"] = None
+            big["req"] = 0
+            want_size(now=True)                            # 멈췄던 큰 사진 다시
+            big["cap"].configure(fg="#ff8080", text="%s — 부드러운 화면(Moonlight)이 안 붙어 일반 화면으로 계속합니다 "
+                                                    "(🔗 페어링 확인)" % big["name"])
+            big["win"].title(big["cap"].cget("text"))      # 윗줄이 없으니 제목줄에
+
+    loopm = {"t": 0.0, "gap": 0.0, "n": 0, "log": time.time()}
+
+    def big_loop():
+        now = time.time()
+        if big["win"] and loopm["t"]:                      # 바둑판 일꾼이 멈칫하면 띠·클릭이 늦다 — 0.15초 넘게 막힌 적을 남긴다
+            g = now - loopm["t"]
+            if g > 0.15:
+                loopm["n"] += 1
+                loopm["gap"] = max(loopm["gap"], g)
+            if now - loopm["log"] > 10 and loopm["n"]:
+                log("바둑판 멈칫", "%d번 · 가장 긴 %.2f초 (10초 동안)" % (loopm["n"], loopm["gap"]))
+                loopm.update(n=0, gap=0.0, log=now)
+        loopm["t"] = now
+        if mk.bq:                                          # 바둑판 위에서 ` — 바둑판 최소화
+            mk.bq.clear()
+            root.iconify()
+        if not mk.board:
+            try:
+                mk.board = int(root.wm_frame(), 16)
+            except Exception:
+                pass
+        while mk.q:                                        # Moonlight 화면에서 누른 단축키
+            hot(mk.q.popleft(), "moon")
+        while tap.q:                                       # [메인 복사] 켜졌을 때 누른 클릭
+            try:
+                ev = tap.q.popleft()
+                if copy["on"]:
+                    copy_click(*ev)
+            except Exception as ex:
+                log("메인 복사 오류", repr(ex))
+        big_tick()
+        try:
+            moon_cursor_tick()
+        except Exception as ex:
+            log("Moonlight 마우스 오류", repr(ex))
+        try:
+            tb_tick()
+        except Exception as ex:
+            log("단추 띠 오류", repr(ex))
+        root.after(5 if big["win"] else 50, big_loop)     # 큰 창이 열려 있으면 새 화면이 오는 즉시 그린다
+
+    def warm_loop():
+        try:
+            warm_tick()
+        except Exception as e:
+            log("미리 연결 오류", repr(e))
+        root.after(300, warm_loop)
+
+    def layout():
+        for c in cells.values():
+            c["frame"].destroy()
+        cells.clear()
+        with lock:
+            agents = sorted(st["agents"], key=lambda a: (a["no"] or 9999, a["name"]))
+            st["dirty"] = set(st["thumbs"])
+        cols = max(1, int(cfg["cols"]))
+        cw = max(120, grid.winfo_width() // cols - 8)
+        rw, rh = (cfg.get("ratio") or [16, 9])[:2]
+        ch = max(40, cw * int(rh) // max(1, int(rw)))
+        for i, a in enumerate(agents):
+            fr = tk.Frame(grid, bg="#000", highlightthickness=3,
+                          highlightbackground=SEL if a["id"] == sel[0] else BG)
+            fr.grid(row=i // cols, column=i % cols, padx=1, pady=1)
+            blank = ImageTk.PhotoImage(Image.new("RGB", (cw, ch), "#000"))
+            lbl = tk.Label(fr, image=blank, bg="#000", bd=0)
+            lbl.pack()
+            txt = ("%d " % a["no"] if a["no"] else "") + a["name"] + ("" if a["online"] else "  (끊김)")
+            cap = tk.Label(fr, text=txt, bg="#000", fg="#fff" if a["online"] else "#888",
+                           font=("맑은 고딕", 10, "bold"))
+            cap.place(x=2, y=2)
+            for w in (lbl, cap):
+                w.bind("<Enter>", lambda e, k=a["id"]: hover_enter(k))
+                w.bind("<Leave>", lambda e: hover_leave())
+                w.bind("<Button-1>", lambda e, k=a["id"]: tile_click(k))
+                w.bind("<Double-Button-1>", lambda e, k=a["id"]: None if cfg.get("one_click", False) else zoom(k))
+            cells[a["id"]] = {"frame": fr, "lbl": lbl, "photo": blank, "cw": cw, "ch": ch}
+
+    def tick():
+        w, h = grid.winfo_width(), grid.winfo_height()
+        if (w, h) != (size[0], size[1]):
+            size[0], size[1], size[2] = w, h, time.time()
+        elif size[2] and time.time() - size[2] > 0.3:      # 창 크기가 멈춘 뒤에 다시 짠다
+            size[2] = 0.0
+            st["relayout"] = True
+        if st["relayout"] and w > 50:
+            st["relayout"] = False
+            layout()
+        with lock:
+            if big["win"]:                                 # 큰 창을 보는 동안엔 칸을 한 번에 2개씩만 — 21개를 한꺼번에 바꾸면 0.06~0.16초 멈춰 클릭·키가 늦었다 (12-13 잼)
+                pick = list(st["dirty"])[:2]
+                st["dirty"].difference_update(pick)
+                todo = [(k, st["thumbs"][k]) for k in pick if k in cells]
+            else:
+                todo = [(k, st["thumbs"][k]) for k in st["dirty"] if k in cells]
+                st["dirty"].clear()
+            on = sum(1 for a in st["agents"] if a["online"])
+            total = len(st["agents"])
+        for k, jpg in todo:
+            c = cells[k]
+            try:
+                im = Image.open(io.BytesIO(jpg)).convert("RGB")
+                c["photo"] = ImageTk.PhotoImage(im.resize((c["cw"], c["ch"]), Image.BILINEAR))   # 칸 비율에 꽉 (리모트티처럼)
+                c["lbl"].configure(image=c["photo"])
+            except Exception:
+                pass
+        if view["tab"] == "list" and time.time() - view["lst_t"] > 2:
+            view["lst_t"] = time.time()
+            refresh_list()
+        if view["tab"] == "copy" and time.time() - view.get("cp_t", 0) > 2:
+            view["cp_t"] = time.time()
+            copy_build()
+        if st.get("upd"):                                   # [모두 업데이트] 결과
+            r, st["upd"] = st["upd"], None
+            hold[0] = 0.0
+            root.after(0, lambda: show_update(r))
+        elif st.get("vupd"):                                # 결과를 보여준 다음 바둑판도 새 버전으로 다시 켠다
+            code, st["vupd"] = st["vupd"], None
+            status.configure(text="바둑판도 새 버전으로 다시 켭니다…")
+            root.after(300, lambda: (warm_stop_quiet(), self_update(code)))
+        if time.time() > hold[0]:                           # 두 번 누른 뒤 안내는 잠깐 남긴다
+            status.configure(text="접속 %d대 / 등록 %d대%s   ·   중계 %s:%s   ·   %s" % (
+                on, total, "   ·   고화질 준비 %d/%d" % (warm["ready"], warm["total"]) if cfg["warm"] else "",
+                cfg["hub"], cfg["port"],
+                "연결됨" if st["conn"] else "중계에 연결 안 됨 — 다시 시도 중")
+                + ("   ·   ● 메인 복사 켜짐 (%d대)" % len(copy_targets()) if copy["on"] else ""))
+        root.after(200, tick)
+
+    threading.Thread(target=net, daemon=True).start()
+    threading.Thread(target=lambda: (av_quick(), gpu_ok()), daemon=True).start()   # 처음 열 때 불러오느라 0.13초 멈추지 않게 미리
+    show_tab("grid")
+    root.after(200, tick)
+    root.after(30, big_loop)
+    root.after(1500, warm_loop)
+    if os.environ.get("MOONVIEW_TEST_OPEN"):                # 점검용: 그 PC 를 저절로 열어 보고 닫는다 (사람 손 없이 깜박임을 찍어 보려고)
+        def _t_open():
+            with lock:
+                a = next((x for x in st["agents"] if x.get("addr") == os.environ["MOONVIEW_TEST_OPEN"]), None)
+            if a:
+                select(a["id"])
+                zoom(a["id"])
+            else:
+                log("점검: 그 PC 없음")
+
+        def _t_end():
+            try:
+                import ctypes
+                px = None
+                if big["win"]:
+                    dc = ctypes.windll.user32.GetDC(ctypes.c_void_p(big["hwnd"]))
+                    px = "%06x" % ctypes.windll.gdi32.GetPixel(ctypes.c_void_p(dc), big["W"] // 2, big["H"] // 2)
+                    ctypes.windll.user32.ReleaseDC(ctypes.c_void_p(big["hwnd"]), ctypes.c_void_p(dc))
+                vid_sum_log()
+                log("점검 결과", "TCP 화면" if vid["live"] else "TCP 아님", vid["info"],
+                    big["stat"].cget("text") if big["win"] else "-", "가운데 색", px, "그림칸", big.get("disp"))
+            except Exception as e:
+                log("점검 결과 오류", repr(e))
+            for _p in opened.values():
+                try:
+                    os.kill(_p, 9)
+                except Exception:
+                    pass
+            root.destroy()
+        if os.environ.get("MOONVIEW_TEST_HOVER"):           # 마우스를 올려 미리 연결해 둔 상태에서 여는 것처럼
+            def _t_hover():
+                with lock:
+                    a = next((x for x in st["agents"] if x.get("addr") == os.environ["MOONVIEW_TEST_OPEN"]), None)
+                if a:
+                    hover_go(a["id"])
+            root.after(int(os.environ["MOONVIEW_TEST_HOVER"]), _t_hover)
+        if os.environ.get("MOONVIEW_TEST_GHOST"):             # 안 보이는 점검: 키보드를 뺏지 않고(사용자가 치는 키가 게임 PC 로 가지 않게) 조작도 안 보냄
+            root.attributes("-alpha", 0.0)
+            tk.Misc.focus_force = tk.Misc.focus_set = lambda *_a, **_k: None
+            MoonKeys.force_front = staticmethod(lambda *_a, **_k: None)
+            if os.environ.get("MOONVIEW_TEST_NEXT"):           # 열고 나서 F8 (다음 PC) 처럼
+                root.after(int(os.environ.get("MOONVIEW_TEST_AT", "6000")) + int(os.environ["MOONVIEW_TEST_NEXT"]),
+                           lambda: hot(("next",), "big"))
+            mk.set({}, True)
+        root.after(int(os.environ.get("MOONVIEW_TEST_AT", "6000")), _t_open)
+        root.after(int(os.environ.get("MOONVIEW_TEST_END", "30000")), _t_end)
+    root.protocol("WM_DELETE_WINDOW", warm_stop)
+    root.mainloop()
+
+
+# ───────────────────────── 수신 PC 설치 ─────────────────────────
+def run_setup(cfg):
+    """수신 PC 에서 한 번만 — 번호·이름표를 묻고, 윈도우 켜질 때 자동 시작으로 등록한 뒤 바로 켠다."""
+    import subprocess, winreg
+    print("MoonView 수신 설치 — 이 PC 를 상황판에 올립니다")
+    cfg["no"] = int(input("상황판 번호 (예: 4) : ").strip() or 0)
+    cfg["name"] = input("이름표 (예: 리니지.no1 말섬10서버) : ").strip()
+    with open(CFG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    pyw = sys.executable.replace("python.exe", "pythonw.exe")
+    cmd = '"%s" "%s" agent' % (pyw, os.path.abspath(__file__))
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                        r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as k:
+        winreg.SetValueEx(k, "MoonViewAgent", 0, winreg.REG_SZ, cmd)
+    subprocess.Popen([pyw, os.path.abspath(__file__), "agent"], cwd=HERE)
+    print("끝 — 자동 시작 등록 + 지금 켰습니다. 상황판에 %s번으로 뜨는지 보세요." % cfg["no"])
+
+
+def main():
+    global ROLE
+    args = sys.argv[1:]
+    if args[:1] == ["amdfrl"]:                             # 수신이 따로 띄움 (AMD 최대 프레임)
+        try:
+            print(amd_frl(int(args[1])))
+        except Exception as e:
+            print("실패 %r" % e)
+        return
+    if not args or args[0] not in ("hub", "agent", "view", "setup", "guard"):
+        print(__doc__)
+        return
+    ROLE = args[0]
+    cfg = load_cfg(make_token=(ROLE == "hub"))
+    if ROLE == "setup":
+        if not cfg["token"]:
+            print("moonview.json 에 암호(token)가 없습니다 — 받은 폴더를 통째로 복사했는지 확인하세요")
+            return
+        run_setup(cfg)
+        return
+    for i in range(1, len(args) - 1, 2):                    # --name 값 --no 값 … (시험용)
+        k = args[i].lstrip("-")
+        if k in cfg:
+            cfg[k] = type(DEFAULT[k])(args[i + 1])
+    if not cfg["token"]:
+        log("암호(token)가 비어 있다 — 중계 PC 의 moonview.json 에서 복사해 넣어야 한다")
+        return
+    if ROLE == "hub":
+        Hub(cfg).serve()
+    elif ROLE == "agent":
+        run_agent(cfg)
+    elif ROLE == "guard":
+        run_guard(cfg, args[1:])
+    else:
+        try:                                               # 바둑판이 소리 없이 꺼지면 왜 꺼졌는지 남긴다
+            import faulthandler
+            faulthandler.enable(open(os.path.join(HERE, "moonview_view_crash.log"), "a"))
+        except Exception:
+            pass
+        log("바둑판 시작", VERSION)
+        sys_cursor_restore()                               # 지난번에 비정상으로 꺼졌어도 화살표는 원래대로
+        try:
+            run_view(cfg)
+            log("바둑판 닫힘 (창을 닫음)")
+        except BaseException:
+            import traceback
+            log("바둑판 오류로 꺼짐", traceback.format_exc())
+            raise
+        finally:
+            sys_cursor_restore()
+
+
+if __name__ == "__main__":
+    main()

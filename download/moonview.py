@@ -4,6 +4,7 @@
     python moonview.py hub      중계 — 늘 켜두는 PC 한 대
     python moonview.py agent    보여줄 PC (22대) — 중계로 먼저 접속해 간다
     python moonview.py view     보는 쪽 (집·회사) — 중계로 접속해 바둑판을 본다
+    python moonview.py login    계정 로그인 창 (보는 PC 설치 때) — 이 PC 를 계정 망에 붙이고 조종받는 PC 설치 파일을 만든다
 
 모든 PC 가 Tailscale 로 묶여 있으면 공유기 포트를 열 필요가 없다 — hub 에 중계 PC 의
 Tailscale 주소(100.x.x.x)를 적는다. 바둑판 칸을 두 번 누르면 큰 창이 바로 뜨고 거기서 바로 조작한다.
@@ -79,7 +80,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.134"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.144"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -92,7 +93,7 @@ def ver_tuple(v):
         return (0,)
 
 
-SITE_URL = "https://moonviewer-kr.github.io/download/"
+SITE_URL = "https://moonviewer.kr/download/"
 SIGN_N = int("ddf3d218de9c6266c8f36f941622699233918a6729cfd5ea8d7bd14ba32e2f1a6fe67919c2d34754ae2f64214a10b853b4b4cb6d9a127cb8c7339efbb62981ecf8292c811df9d7dcf533211673df1928ff65ccb277ee028d8aca2299d837bbf961be9fde133178608bf096f884622e65bf7ddec6653c722f9d8aa248f13511443058cd84745d5433ce4174fefceecdbb6bff072bd36c3259f3ce3cbf9622e2eb900751c96e7246ff5ce07b1d7dbbb2a10c8d528656e24bc2fd64b5b4931597420cbe5c4ffd522b51ed8e4fa83a9f5a7fc3d76c86cecfff1b9389f4b9a6715ff7955dcbc7cd34997a8c235c5590bf6b2bf64e3d84c7fc6fca78b90d18f52590e70731efc88b9202ccb267bb60cc3a4092528e4d8a26d72d8b711823e1604df76bbf49dca946466ebb2da7d333f5523e72c46421e5818fb900c5366aa09a19007cb60d3d2a6f72bac6f3790d3d477cb1e81a09d58a609517c93e67095d0cd0fc1a41763ec3125f34cf317c00820404e4c5d2c873fd23986febcefdad407a7af9d9", 16)   # 업데이트 서명 확인용 공개 열쇠 (서명 열쇠는 개발자 PC 에만)
 
 
@@ -250,6 +251,7 @@ class Hub:
         self.ren = {str(k): v for k, v in (cfg.get("rename") or {}).items() if isinstance(v, dict)}   # 바둑판에서 바꾼 번호·이름 (PC id → {no, name})
         self.vpend, self.vids = {}, {}
         self.vaddrs = set()                                # 붙었던 바둑판 주소 (Tailscale 만료 끄기 대상)
+        self.addr_old = {str(k): str(v) for k, v in (cfg.get("addr_old") or {}).items()}   # PC id → 망을 옮기기 전 주소 ([메인 리스트] '기존 아이피', 12-14)
         self.fflock, self.ffsem = threading.Lock(), threading.Semaphore(3)   # ffmpeg 나눠 주기 — 한 번에 3대까지                     # TCP 화면: 수신 PC 가 붙기를 기다리는 바둑판 / PC 별 보는 수
 
     def mon_payload(self):
@@ -338,7 +340,7 @@ class Hub:
             lst = []
             for k, a in self.agents.items():
                 d = {"id": k, "name": a["name"], "no": a["no"], "online": a["online"],
-                     "addr": a["addr"], "ver": a.get("ver", "")}
+                     "addr": a["addr"], "addr_old": self.addr_old.get(k, ""), "ver": a.get("ver", "")}
                 if k in self.ren and a.get("orig"):        # 바둑판에서 바꾼 PC — [원래대로] 에 보일 설치 때 번호·이름
                     d["orig_no"], d["orig_name"] = a["orig"]
                 lst.append(d)
@@ -376,6 +378,10 @@ class Hub:
         aid = str(h.get("id") or addr[0])[:64]
         with self.lock:
             a = self.agents.setdefault(aid, {"thumb": None, "wlock": threading.Lock()})
+            prev, new_addr = a.get("addr") or "", str(h.get("addr") or "")[:64]
+            if prev and new_addr and prev != new_addr and aid not in self.addr_old:   # 주소가 바뀐 PC — 처음 주소를 '기존' 으로 남긴다
+                self.addr_old[aid] = prev
+                save_cfg_items({"addr_old": dict(self.addr_old)})
             a.update(name=str(h.get("name") or aid)[:80], no=int(h.get("no") or 0),
                      online=True, sock=c, addr=str(h.get("addr") or "")[:64], ver=str(h.get("ver") or "")[:20])
             a["orig"] = (a["no"], a["name"])               # 그 PC 가 설치 때 정한 번호·이름
@@ -3981,6 +3987,7 @@ def run_agent(cfg):
         except Exception as e:
             log("보내기 속도 상한 오류", repr(e))
     threading.Thread(target=pace, daemon=True).start()
+    threading.Thread(target=migrate_watch, args=(cfg,), daemon=True).start()   # 문뷰 서버 망으로 이사 (12-14)
 
     def av_prep():                                         # TCP 화면용 PyAV 를 미리 — 깔려 있으면 바로 불러 둔다 (첫 화면이 빨리 뜨게)
         try:
@@ -4462,6 +4469,685 @@ def dpapi(data, protect):
         ctypes.windll.kernel32.LocalFree(ctypes.cast(dst.pbData, ctypes.c_void_p))
 
 
+# ───────────────────────── 계정 (12-14: 가입·로그인 → 설치 파일 하나로) ─────────────────────────
+# 보는 PC: 설치 파일을 그냥 실행 → 로그인 창 → 이 PC 를 계정 망(우리 서버 Headscale)에 붙이고
+#          바탕화면에 '조종받는 PC 설치 파일'(= 설치 파일 끝에 계정 비밀값을 붙인 것)을 만든다.
+# 조종받는 PC: 그 파일을 실행만 하면 묻는 것 없이 붙는다 (처음 붙은 PC 가 서버 PC 가 된다 — setup.ps1 'acct').
+ACCT_SRV = "https://login.moonviewer.kr"
+ACCT_MAGIC = b"MVACCT01"
+ACCT_BASE_URL = "https://moonviewer.kr/download/MoonViewer_Account_Setup.exe"
+ACCT_EXE_NAME = "문뷰_조종받는PC_설치.exe"
+APP_NAME = "MoonView"                                      # 계정 설치 PC 는 main() 에서 Moon Viewer Manager / Client
+
+
+def app_name(cfg):
+    return {"manager": "Moon Viewer Manager", "client": "Moon Viewer Client"}.get(cfg.get("acct_role"), "MoonView")
+
+
+def restart_agent():
+    """이 PC 의 화면 보내기(agent)를 새 설정으로 다시 켠다 (Client 창에서 번호·이름을 바꾼 뒤)."""
+    import subprocess
+    ps = ("Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | Where-Object { $_.CommandLine -like '*moonview.py*agent*' } | "
+          "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }")
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, creationflags=NOWIN, timeout=60)
+    pyw = sys.executable.replace("python.exe", "pythonw.exe")
+    subprocess.Popen([pyw, os.path.abspath(__file__), "agent"], cwd=HERE, creationflags=NOWIN)
+
+
+def acct_call(path, body=None, tok=None, srv=None, timeout=15):
+    """계정 서버 부르기 → (상태코드, dict). 연결이 안 되면 (0, {"err": …})."""
+    import urllib.request, urllib.error
+    h = {"Content-Type": "application/json"}
+    if tok:
+        h["Authorization"] = "Bearer " + tok
+    req = urllib.request.Request((srv or ACCT_SRV) + "/mv/" + path, method="GET" if body is None else "POST",
+                                 data=None if body is None else json.dumps(body).encode("utf-8"), headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except Exception:
+            return e.code, {"err": "서버 오류 %d" % e.code}
+    except Exception:
+        return 0, {"err": "문뷰 서버에 연결하지 못했습니다 — 인터넷을 확인하세요"}
+
+
+def acct_tok(cfg):
+    """저장해 둔 로그인 (이 PC·이 윈도우 계정에서만 풀림)."""
+    try:
+        return dpapi(base64.b64decode(cfg["acct_tok"]), False).decode("utf-8") if cfg.get("acct_tok") else ""
+    except Exception:
+        return ""
+
+
+def acct_refresh(cfg):
+    """로그인해 둔 바둑판: 서버 PC 주소·암호를 계정 서버에서 받아 둔다 (서버 PC 가 바뀌어도 따라간다)."""
+    tok = acct_tok(cfg)
+    if not tok:
+        return False
+    c, r = acct_call("hub", tok=tok, srv=cfg.get("acct_srv"), timeout=6)
+    h = r.get("hub") if c == 200 else None
+    if h and (h["ip"], int(h["port"]), h["token"]) != (cfg.get("hub"), int(cfg.get("port") or 0), cfg.get("token")):
+        cfg.update(hub=h["ip"], port=int(h["port"]), token=h["token"])
+        save_cfg_items({"hub": h["ip"], "port": int(h["port"]), "token": h["token"]})
+        log("계정: 서버 PC 정보 받음", h["ip"])
+    return c == 200
+
+
+def ts_ctrl():
+    """지금 Tailscale 이 붙어 있는 관리 서버 주소 (모르면 빈 글)."""
+    try:
+        return str(json.loads((ts_run("debug", "prefs").stdout or b"{}").decode("utf-8", "replace")).get("ControlURL") or "")
+    except Exception:
+        return ""
+
+
+def ts_join(key, srv):
+    """이 PC 를 문뷰 계정 망에 붙인다 — 한 번 쓰는 가입 키로, Tailscale 로그인 없이. → (성공?, 이 PC 주소 또는 까닭)"""
+    if not os.path.exists(ts_exe()):
+        return False, "Tailscale 이 설치돼 있지 않습니다 — 설치 파일을 다시 실행하세요"
+    if ts_ctrl().rstrip("/") == srv.rstrip("/") and tailscale_ip():
+        return True, tailscale_ip()
+    try:
+        r = ts_run("login", "--login-server=" + srv, "--auth-key=" + key, "--unattended", "--timeout=60s", timeout=90)
+    except Exception as e:
+        return False, "Tailscale 연결 실패 (%r)" % e
+    for _ in range(30):
+        ip = tailscale_ip()
+        if ip and ts_ctrl().rstrip("/") == srv.rstrip("/"):
+            return True, ip
+        time.sleep(1)
+    return False, "Tailscale 연결 실패: " + (r.stderr or r.stdout or b"").decode("utf-8", "replace").strip()[-200:]
+
+
+MIG_PATH = os.path.join(HERE, "moonview_migrate.json")          # 옛 Tailscale 망 → 문뷰 서버 망 이사 지시 (중계가 파일로 넣는다, 12-14)
+MIG_RES = os.path.join(HERE, "moonview_migrate_result.json")
+
+
+def ts_profiles():
+    """Tailscale 프로필 [(번호, 망 이름, 지금 쓰는지)]."""
+    r = []
+    for ln in (ts_run("switch", "--list").stdout or b"").decode("utf-8", "replace").splitlines()[1:]:
+        p = ln.split()
+        if len(p) >= 2:
+            r.append((p[0], p[1], ln.rstrip().endswith("*")))
+    return r
+
+
+def migrate_watch(cfg):
+    """이사 지시 파일을 보고 ① stage: 새 망 프로필을 만들어 주소만 받고 곧바로 옛 망으로 돌아온다
+    ② cut: 정한 시각에 새 망으로 바꾸고 새 중계에 붙는지 본다 — grace 초 안에 못 붙으면 옛 망으로 되돌린다.
+    Tailscale 을 만지는 건 한 수신만 (자물쇠 파일), 중계 주소 맞추기는 모든 수신이."""
+    import msvcrt
+    lk_ = [None]
+
+    def lock():
+        if lk_[0]:
+            return True
+        f = None
+        try:
+            f = open(os.path.join(HERE, "moonview_migrate.lock"), "a+")
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            lk_[0] = f
+            return True
+        except Exception:
+            if f:
+                f.close()
+            return False
+
+    def rd(path):
+        try:
+            with open(path, encoding="utf-8") as fp:
+                return json.load(fp)
+        except Exception:
+            return {}
+
+    def res(**kw):
+        d = rd(MIG_RES)
+        d.update(kw, t=time.time(), ver=VERSION)
+        try:
+            with open(MIG_RES, "w", encoding="utf-8") as fp:
+                json.dump(d, fp, ensure_ascii=False)
+        except Exception as e:
+            log("이사 결과 저장 실패", repr(e))
+
+    def wait_new(srv, n=40):
+        for _ in range(n):
+            ip = tailscale_ip()
+            if ip and ts_ctrl().rstrip("/") == srv:
+                return ip
+            time.sleep(1)
+        return ""
+
+    def wait_old(old_ip, n=40):
+        for _ in range(n):
+            if tailscale_ip() == old_ip:
+                return True
+            time.sleep(1)
+        return False
+
+    last_want = 0.0
+    while True:
+        time.sleep(10)
+        m = rd(MIG_PATH)
+        if not m or m.get("step") not in ("stage", "cut"):
+            continue
+        try:
+            srv = str(m["srv"]).rstrip("/")
+            host = srv.split("//")[-1]
+            v = m.get("v")
+            if m["step"] == "cut" and time.time() >= m.get("at", 0) and time.time() - last_want >= 30:
+                last_want = time.time()
+                want = m["hub"] if ts_ctrl().rstrip("/") == srv else m["old_hub"]
+                if cfg.get("hub") != want:
+                    cfg["hub"] = want
+                    log("이사: 중계 주소", want)
+            if not lock():
+                continue
+            r = rd(MIG_RES)
+            prof = ts_profiles()
+            new = [p for p in prof if p[1] == host]
+            cur = [p for p in prof if p[2]]
+            if m["step"] == "stage" and r.get("sv") != v:
+                if new:
+                    res(sv=v, stage="ok", new=new[0][0], note="이미 있음")
+                    continue
+                if not cur:
+                    res(sv=v, stage="실패", why="지금 프로필 모름")
+                    continue
+                old_id, old_ip = cur[0][0], tailscale_ip()
+                log("이사 준비: 새 망 프로필 만들기")
+                rr = ts_run("login", "--login-server=" + srv, "--auth-key=" + m["key"], "--unattended",
+                            "--accept-dns=false", "--timeout=60s", timeout=90)
+                ip = wait_new(srv)
+                ts_run("switch", old_id, timeout=60)
+                back = wait_old(old_ip)
+                nid = [p[0] for p in ts_profiles() if p[1] == host]
+                if ip:
+                    res(sv=v, stage="ok", ip=ip, old=old_id, new=(nid or [""])[0], back=back)
+                else:
+                    res(sv=v, stage="실패", back=back,
+                        why=(rr.stderr or rr.stdout or b"").decode("utf-8", "replace").strip()[-200:])
+                log("이사 준비 끝", ip or "실패", "옛 망 돌아옴" if back else "옛 망 안 돌아옴")
+            elif m["step"] == "cut" and time.time() >= m.get("at", 0) and r.get("cv") != v:
+                if not new:
+                    res(cv=v, cut="실패", why="새 망 프로필 없음")
+                    continue
+                if new[0][2]:
+                    res(cv=v, cut="ok", ip=tailscale_ip(), note="이미 새 망")
+                    continue
+                old_id, old_ip = cur[0][0] if cur else "", tailscale_ip()
+                log("이사: 새 망으로 바꿈")
+                ts_run("switch", new[0][0], timeout=60)
+                ip = wait_new(srv, 60)
+                cfg["hub"] = m["hub"]
+                save_cfg_items({"hub": m["hub"], "hub_old": m["old_hub"]})
+                ok, end = False, time.time() + int(m.get("grace", 300))
+                while ip and time.time() < end:
+                    try:
+                        socket.create_connection((m["hub"], cfg.get("port", 47800)), timeout=5).close()
+                        ok = True
+                        break
+                    except Exception:
+                        time.sleep(5)
+                if ok:
+                    res(cv=v, cut="ok", ip=ip)
+                    log("이사 끝 — 새 망", ip)
+                else:
+                    if old_id:
+                        ts_run("switch", old_id, timeout=60)
+                    cfg["hub"] = m["old_hub"]
+                    save_cfg_items({"hub": m["old_hub"]})
+                    back = wait_old(old_ip)
+                    res(cv=v, cut="되돌림", ip=ip, back=back)
+                    log("이사 실패 — 옛 망으로 되돌림", "돌아옴" if back else "안 돌아옴")
+        except Exception as e:
+            log("이사 오류", repr(e))
+
+
+def acct_installer_bytes(base_bytes, server, secret, uid):
+    """기본 설치 파일 + 계정 비밀값 (끝에 붙임: 내용 · 길이 4바이트 · 표식). 이미 붙어 있으면 떼고 새로."""
+    data = base_bytes
+    i = data.rfind(ACCT_MAGIC)
+    if i >= 4 and i == len(data) - len(ACCT_MAGIC):
+        (n,) = struct.unpack("<I", data[i - 4:i])
+        data = data[:i - 4 - n]
+    pay = json.dumps({"server": server, "secret": secret, "id": uid}).encode("utf-8")
+    return data + pay + struct.pack("<I", len(pay)) + ACCT_MAGIC
+
+
+def acct_make_installer(cfg, tok, base=None):
+    """조종받는 PC 설치 파일을 바탕화면에 만든다 (새로 만들면 예전 파일은 못 쓴다). → (경로 또는 None, 까닭)"""
+    import urllib.request
+    data = None
+    for p in (base, os.environ.get("MV_SETUP_EXE")):
+        if p and os.path.isfile(p):
+            with open(p, "rb") as f:
+                data = f.read()
+            break
+    if data is None:
+        try:
+            with urllib.request.urlopen(ACCT_BASE_URL, timeout=90) as r:
+                data = r.read()
+        except Exception as e:
+            return None, "설치 파일 원본을 받지 못했습니다 (%r)" % e
+    if data[:2] != b"MZ":
+        return None, "설치 파일 원본이 이상합니다"
+    c, r = acct_call("installer", {}, tok=tok, srv=cfg.get("acct_srv"))
+    if c != 200:
+        return None, r.get("err") or "만들지 못했습니다"
+    out = os.path.join(desktop_dir(), ACCT_EXE_NAME)
+    with open(out, "wb") as f:
+        f.write(acct_installer_bytes(data, r["server"], r["secret"], cfg.get("acct_id") or ""))
+    return out, ""
+
+
+def acct_login_flow(cfg, kind, uid, pw, join=True, board=None, say=lambda t: None):
+    """가입/로그인 → 이 PC 를 계정 망에 붙이고 → 로그인 저장 → (board=(번호 0=자동, 이름) 이면) 바둑판 자리 잡기,
+    계정에 서버 PC 가 없으면 이 PC 가 서버 PC. → (성공?, 안내 글)"""
+    srv = cfg.get("acct_srv") or ACCT_SRV
+    say("확인 중…")
+    c, r = acct_call(kind, {"id": uid, "pw": pw}, srv=srv)
+    if c != 200:
+        return False, r.get("err") or "실패"
+    tok = r["token"]
+    if join:
+        say("이 PC 를 내 계정에 연결하는 중… (1분쯤)")
+        c, v = acct_call("viewkey", {}, tok=tok, srv=srv)
+        if c != 200:
+            return False, v.get("err") or "가입 키를 받지 못했습니다"
+        ok, why = ts_join(v["key"], srv)
+        if not ok:
+            return False, why
+    items = {"acct_srv": srv, "acct_id": r["id"], "acct_tok": base64.b64encode(dpapi(tok.encode("utf-8"), True)).decode("ascii")}
+    if board != "keep":
+        items["acct_board"] = bool(board)
+    cfg.update(items)
+    save_cfg_items(items)
+    acct_refresh(cfg)
+    if not board or board == "keep":
+        return True, "완료"
+    ip = tailscale_ip()
+    if not ip:
+        return False, "이 PC 의 연결 주소를 아직 못 받았습니다 — 잠시 뒤 다시 누르세요"
+    say("바둑판 자리 잡는 중…")
+    c, v = acct_call("slot", {"ip": ip, "no": int(board[0] or 0), "name": board[1]}, tok=tok, srv=srv)
+    if c != 200:
+        return False, v.get("err") or "번호를 정하지 못했습니다"
+    items = {"no": int(v["no"]), "name": board[1]}
+    c, h = acct_call("hub", tok=tok, srv=srv)
+    if c == 200 and not h.get("hub"):                      # 계정의 첫 PC → 이 PC 가 서버 PC
+        htok = secrets.token_urlsafe(24)
+        c2, _ = acct_call("sethub", {"ip": ip, "port": 47800, "token": htok}, tok=tok, srv=srv)
+        if c2 == 200:
+            items.update(hub=ip, port=47800, token=htok)
+            log("계정: 이 PC 가 서버 PC", ip)
+    cfg.update(items)
+    save_cfg_items(items)
+    acct_refresh(cfg)
+    return True, "완료"
+
+
+def cap_dir(cfg):
+    """캡처 저장 폴더 — 환경 설정에서 고른 곳, 없으면 사진 폴더\\Moon Viewer 캡처."""
+    if cfg.get("cap_dir"):
+        return cfg["cap_dir"]
+    import ctypes
+    p = ctypes.create_unicode_buffer(260)
+    try:
+        ctypes.windll.shell32.SHGetFolderPathW(0, 0x27, 0, 0, p)   # 사진 폴더 (OneDrive 로 옮겨 둔 것도)
+    except Exception:
+        pass
+    return os.path.join(p.value or os.path.join(os.environ.get("USERPROFILE", HERE), "Pictures"), "Moon Viewer 캡처")
+
+
+def capture_hwnd(h, no, name, folder=None):
+    """창 하나의 안쪽을 그대로 찍어 사진 폴더 'Moon Viewer 캡처' 에 PNG 로 저장 (그래픽카드로 그리는 창도 — PrintWindow 2). → (경로, 까닭)"""
+    import ctypes
+    from ctypes import wintypes
+    from PIL import Image
+    u, g = ctypes.windll.user32, ctypes.windll.gdi32
+    r = wintypes.RECT()
+    if not u.GetClientRect(h, ctypes.byref(r)) or r.right < 2 or r.bottom < 2:
+        return None, "창 크기를 모름"
+    w, ht = r.right, r.bottom
+    hdc = u.GetDC(h)
+    mdc = g.CreateCompatibleDC(hdc)
+    bmp = g.CreateCompatibleBitmap(hdc, w, ht)
+    old = g.SelectObject(mdc, bmp)
+    try:
+        if not u.PrintWindow(h, mdc, 3):                   # 1 = 안쪽만, 2 = 그래픽카드 그림까지
+            g.BitBlt(mdc, 0, 0, w, ht, hdc, 0, 0, 0x00CC0020)
+        bi = (ctypes.c_byte * 40)()
+        ctypes.memmove(bi, struct.pack("<IiiHHIIiiII", 40, w, -ht, 1, 32, 0, 0, 0, 0, 0, 0), 40)
+        buf = ctypes.create_string_buffer(w * ht * 4)
+        g.GetDIBits(mdc, bmp, 0, ht, buf, bi, 0)
+        im = Image.frombuffer("RGB", (w, ht), buf, "raw", "BGRX", 0, 1)
+        if not im.getbbox():                               # 새까맣게 나오면 (그래픽카드 그림을 못 받은 창) 화면에서 그 자리를 찍는다
+            pt = wintypes.POINT(0, 0)
+            u.ClientToScreen(h, ctypes.byref(pt))
+            sdc = u.GetDC(0)
+            g.BitBlt(mdc, 0, 0, w, ht, sdc, pt.x, pt.y, 0x00CC0020)
+            u.ReleaseDC(0, sdc)
+            g.GetDIBits(mdc, bmp, 0, ht, buf, bi, 0)
+            im = Image.frombuffer("RGB", (w, ht), buf, "raw", "BGRX", 0, 1)
+    finally:
+        g.SelectObject(mdc, old)
+        g.DeleteObject(bmp)
+        g.DeleteDC(mdc)
+        u.ReleaseDC(h, hdc)
+    try:
+        d = folder or cap_dir({})
+        os.makedirs(d, exist_ok=True)
+        import re
+        nm = re.sub(r'[\\/:*?"<>|\s]+', "_", str(name)).strip("_")[:40]
+        path = os.path.join(d, "%s%s_%s.png" % (("%d번_" % no) if no else "", nm, time.strftime("%Y%m%d_%H%M%S")))
+        im.save(path)
+        return path, ""
+    except Exception as e:
+        return None, repr(e)[:80]
+
+
+def caps_on():
+    """Caps Lock 이 켜져 있는지."""
+    try:
+        import ctypes
+        return bool(ctypes.windll.user32.GetKeyState(0x14) & 1)
+    except Exception:
+        return False
+
+
+def run_login(cfg, mode="manager"):
+    """문뷰 로그인 창 (RIMO 를 본뜬 가로형, 문뷰 남색).
+    mode="manager"    : Manager 설치 때 — 아이디·비밀번호 + 자동 로그인 + (이 PC 도 바둑판에 띄우면) 이름·번호.
+    mode="client"     : Client 설치 때 — 아이디·비밀번호 + 이름·번호 (한 번 로그인하면 늘 자동으로 붙는다).
+    mode="client_edit": 바탕화면 'Moon Viewer Client' — 같은 로그인 창 (다시 로그인하며 번호·이름을 바꾼다).
+    mode="main"       : 자동 로그인을 끈 Manager 가 바둑판을 열 때 — 아이디·비밀번호 + 자동 로그인.
+    로그인하면 True."""
+    import ctypes, queue, tkinter as tk
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    BG, CARD, LINE, FG, SUB, DIM = "#0e1736", "#1a2550", "#2b3a78", "#ffffff", "#c9d3f5", "#7f8bb8"
+    ACC, ACC2, ERR, OK = "#5b7cfa", "#7591ff", "#ff9a9a", "#7ee7aa"
+    setup = mode in ("manager", "client")                   # 설치 중 (계정 망에 붙인다)
+    is_cli = mode in ("client", "client_edit")
+    role_en = "Client" if is_cli else "Manager"
+    root = tk.Tk()
+    root.withdraw()
+    root.title("Moon Viewer " + role_en)
+    root.configure(bg=BG)
+    root.resizable(False, False)
+    try:
+        root.iconbitmap(os.path.join(HERE, "moonview.ico"))
+    except Exception:
+        pass
+    sc = root.winfo_fpixels("1i") / 96.0
+
+    def px(v):
+        return int(v * sc)
+
+    icon = None
+    try:
+        from PIL import Image, ImageTk
+        im = Image.open(os.path.join(HERE, "moonview.ico"))
+        im.size = (256, 256)
+        icon = ImageTk.PhotoImage(im.convert("RGBA").resize((px(40), px(40)), Image.LANCZOS))
+    except Exception:
+        pass
+    LF, EF = ("맑은 고딕", 10), ("맑은 고딕", 11)
+
+    # ── 머리: 아이콘 + 이름 + 어떤 로그인인지 ──
+    head = tk.Frame(root, bg=BG)
+    head.pack(fill="x", padx=px(26), pady=(px(20), px(14)))
+    if icon:
+        tk.Label(head, image=icon, bg=BG).pack(side="left")
+    tk.Label(head, text="Moon Viewer", font=("Segoe UI Semibold", 17), fg=FG, bg=BG).pack(side="left", padx=(px(10), 0))
+    tk.Label(head, text=role_en, font=("Segoe UI", 13), fg=ACC2, bg=BG).pack(side="left", padx=(px(7), 0), pady=(px(4), 0))
+    kind_l = tk.Label(head, text="", font=("맑은 고딕", 10), fg=DIM, bg=BG)
+    kind_l.pack(side="right")
+
+    body = tk.Frame(root, bg=BG)
+    body.pack(fill="x", padx=px(26))
+    left = tk.Frame(body, bg=BG)
+    left.pack(side="left", fill="y")
+    right = tk.Frame(body, bg=BG)
+    right.pack(side="left", fill="y", padx=(px(14), 0))
+
+    rows = {}
+
+    def field(key, label, show="", width=20):
+        lb = tk.Label(left, text=label, font=LF, fg=SUB, bg=BG, anchor="e")
+        box = tk.Frame(left, bg=CARD, highlightthickness=1, highlightbackground=LINE, highlightcolor=ACC)
+        e = tk.Entry(box, font=EF, show=show, bg=CARD, fg=FG, insertbackground=FG, relief="flat", bd=0,
+                     width=width, disabledbackground=CARD, disabledforeground=DIM)
+        e.pack(fill="x", padx=px(9), pady=px(6))
+        e.bind("<FocusIn>", lambda ev: box.config(highlightbackground=ACC))
+        e.bind("<FocusOut>", lambda ev: box.config(highlightbackground=LINE))
+        rows[key] = (lb, box)
+        return e
+
+    e_id = field("id", "아이디")
+    e_pw = field("pw", "비밀번호", "●")
+    e_pw2 = field("pw2", "비밀번호 확인", "●")
+    e_nm = field("nm", "이름")
+    e_no = field("no", "번호", width=6)
+    hint_no = tk.Label(left, text="비우면 빈 번호로", font=("맑은 고딕", 9), fg=DIM, bg=BG, anchor="w")
+
+    def check(parent, text, on):
+        v = {"on": on}
+        lb = tk.Label(parent, font=("맑은 고딕", 10), fg=SUB, bg=BG, cursor="hand2", anchor="w")
+
+        def paint():
+            lb.config(text=("☑ " if v["on"] else "☐ ") + text, fg=FG if v["on"] else SUB)
+
+        def flip(ev=None):
+            if not st["busy"] and not st["done"]:
+                v["on"] = not v["on"]
+                paint()
+                lay()
+        lb.bind("<Button-1>", flip)
+        paint()
+        return lb, v
+
+    st = {"mode": "login", "busy": False, "done": None, "x": 0.0, "ok": False}
+    c_auto, v_auto = check(right, "자동 로그인", cfg.get("acct_auto", True) is not False)
+    if not is_cli:                                         # Client 는 늘 자동 — 물을 것이 없다
+        c_auto.pack(fill="x", pady=(0, px(8)))
+    btn = tk.Label(right, text="", font=("맑은 고딕", 13, "bold"), fg="#ffffff", bg=ACC, width=8, cursor="hand2")
+    btn.pack(fill="both", expand=True)
+    c_board, v_board = check(root, "이 PC 도 바둑판에 띄우기 (이 PC 에서도 게임을 돌린다면)", cfg.get("acct_board", True) is not False)
+
+    bar = tk.Canvas(root, width=1, height=px(3), bg=BG, highlightthickness=0)
+    msg = tk.Label(root, text="", font=("맑은 고딕", 10), fg=ERR, bg=BG, wraplength=px(440), justify="left", anchor="w")
+    foot = tk.Frame(root, bg=BG)
+    try:
+        ver = "ver 1.%d" % (int(VERSION.rsplit(".", 1)[1]) - 100)
+    except Exception:
+        ver = ""
+    tk.Label(foot, text=ver, font=("맑은 고딕", 9), fg=DIM, bg=BG).pack(side="left")
+    sw = tk.Label(foot, text="", font=("맑은 고딕", 9, "underline"), fg=SUB, bg=BG, cursor="hand2")
+    sw.pack(side="right")
+
+    def lay():
+        """지금 고른 것(로그인/회원가입, 보기만)에 맞춰 칸을 다시 늘어놓는다."""
+        keys = ["id", "pw"] + (["pw2"] if st["mode"] == "signup" else [])
+        if is_cli or (mode == "manager" and v_board["on"]):
+            keys += ["nm", "no"]
+        for k, (lb, box) in rows.items():
+            lb.grid_forget()
+            box.grid_forget()
+        hint_no.grid_forget()
+        for i, k in enumerate(keys):
+            lb, box = rows[k]
+            lb.grid(row=i, column=0, sticky="e", padx=(0, px(10)), pady=px(4))
+            box.grid(row=i, column=1, sticky="w" if k == "no" else "we", pady=px(4))
+            if k == "no":
+                hint_no.grid(row=i, column=1, sticky="e", padx=(px(80), 0))
+        kind_l.config(text=("회원가입" if st["mode"] == "signup" else "로그인"))
+        btn.config(text="가입하기" if st["mode"] == "signup" else "로그인")
+        sw.config(text="이미 아이디가 있어요 — 로그인" if st["mode"] == "signup" else "처음이세요? 회원가입")
+        for w in (c_board, bar, msg, foot):
+            w.pack_forget()
+        if mode == "manager":
+            c_board.pack(fill="x", padx=px(26), pady=(px(10), 0))
+        if st["busy"]:
+            bar.pack(fill="x", padx=px(26), pady=(px(12), 0))
+        msg.pack(fill="x", padx=px(26), pady=(px(10), 0))
+        foot.pack(fill="x", padx=px(26), pady=(px(8), px(16)))
+
+    def set_mode(m):
+        if st["busy"] or st["done"]:
+            return
+        st["mode"] = m
+        msg.config(text="")
+        lay()
+        (e_id if not e_id.get() else e_pw).focus_set()
+
+    def busy(on):
+        st["busy"] = on
+        for e in (e_id, e_pw, e_pw2, e_no, e_nm):
+            e.config(state="disabled" if on else "normal")
+        btn.config(bg="#3b4f9e" if on else ACC, cursor="watch" if on else "hand2")
+        lay()
+
+    def anim():                                            # 기다리는 동안 얇은 막대 위로 빛이 오간다
+        if st["busy"]:
+            w = max(bar.winfo_width(), 1)
+            st["x"] = (st["x"] + w / 90.0) % (w * 1.4)
+            x = st["x"] - w * 0.3
+            bar.delete("all")
+            bar.create_rectangle(0, 0, w, px(3), fill=CARD, width=0)
+            bar.create_rectangle(max(0, x), 0, min(w, x + w * 0.3), px(3), fill=ACC2, width=0)
+        root.after(16, anim)
+
+    q = queue.Queue()
+
+    def go():
+        kind = st["mode"]
+        uid, pw, pw2 = e_id.get().strip().lower(), e_pw.get(), e_pw2.get()
+        if not uid or not pw:
+            msg.config(text="아이디와 비밀번호를 넣으세요", fg=ERR)
+            return
+        if "@" in uid:                                     # 베타 사용자가 이메일을 아이디 칸에 넣어 계속 틀림 (12-14)
+            msg.config(text="아이디 칸에는 이메일이 아니라 가입할 때 정한 아이디(예: %s)를 넣으세요" % uid.split("@")[0], fg=ERR)
+            return
+        if kind == "signup" and any(ord(ch) > 126 or ch.isspace() for ch in pw):
+            msg.config(text="비밀번호에 한글·띄어쓰기는 쓸 수 없습니다 — 한/영 키를 눌러 영어로 바꾸세요", fg=ERR)
+            return
+        if kind == "signup" and pw != pw2:
+            msg.config(text="비밀번호 확인이 다릅니다", fg=ERR)
+            return
+        board = "keep"
+        if mode != "main":
+            board = None
+            if is_cli or v_board["on"]:
+                no, nm = e_no.get().strip(), e_nm.get().strip()
+                if no and not (no.isdigit() and 1 <= int(no) <= 99):
+                    msg.config(text="번호는 1~99 (비우면 빈 번호로)", fg=ERR)
+                    return
+                if not nm:
+                    msg.config(text="이 PC 의 이름을 넣으세요", fg=ERR)
+                    return
+                board = (int(no or 0), nm[:30])
+        if setup:
+            from tkinter import messagebox
+            cu = ts_ctrl().rstrip("/")
+            if cu and cu != (cfg.get("acct_srv") or ACCT_SRV).rstrip("/") and tailscale_ip():
+                if not messagebox.askyesno("Moon Viewer", "이 PC 는 지금 다른 Tailscale 망(%s)에 붙어 있습니다.\n"
+                                           "문뷰 계정 망으로 바꾸면 예전 망의 PC 들과는 끊깁니다. 계속할까요?" % cu, parent=root):
+                    return
+        auto = v_auto["on"] or is_cli
+        last = {"id": uid, "name": e_nm.get().strip()[:30], "no": e_no.get().strip()}
+        cfg["acct_last"] = last
+        save_cfg_items({"acct_last": last})
+        busy(True)
+
+        def th():
+            try:
+                ok, why = acct_login_flow(cfg, kind, uid, pw, join=setup, board=board, say=lambda t: q.put(("say", t)))
+                if ok:
+                    it = {"acct_auto": auto}
+                    if setup:                              # 이 PC 가 무엇인지 (Manager 를 Client 로 낮추지는 않는다)
+                        it["acct_role"] = "manager" if (mode == "manager" or cfg.get("acct_role") == "manager") else "client"
+                    cfg.update(it)
+                    save_cfg_items(it)
+                q.put(("end", ok, why))
+            except Exception as e:
+                log("로그인 오류", repr(e))
+                q.put(("end", False, "오류: %r" % e))
+        threading.Thread(target=th, daemon=True).start()
+
+    def poll():
+        try:
+            while True:
+                m = q.get_nowait()
+                if m[0] == "say":
+                    msg.config(text=m[1], fg=SUB)
+                elif m[1]:
+                    st["ok"] = True
+                    st["done"] = True
+                    busy(False)
+                    if mode == "main":
+                        root.destroy()
+                        return
+                    if mode == "client_edit":
+                        msg.config(text="✓  로그인되었습니다 — %d번 '%s' 으로 연결합니다" % (int(cfg.get("no") or 0), cfg.get("name", "")), fg=OK)
+                    else:
+                        msg.config(text="✓  %s되었습니다 — 설치를 마무리합니다…" % ("가입" if st["mode"] == "signup" else "로그인"), fg=OK)
+                    root.after(1600, root.destroy)
+                else:
+                    busy(False)
+                    why = m[2]
+                    if "틀립니다" in why:                   # 비밀번호가 틀렸을 때 흔한 까닭을 바로 알려 준다
+                        pw_ = e_pw.get()
+                        if any(ord(ch) > 126 for ch in pw_):
+                            why += "\n비밀번호가 한글로 입력됐습니다 — 한/영 키를 눌러 영어로 바꾸세요"
+                        elif caps_on():
+                            why += "\nCaps Lock 이 켜져 있습니다 — 끄고 다시 넣으세요"
+                        else:
+                            why += "\n아이디는 이메일이 아닌 가입 때 정한 아이디입니다 (5번 틀리면 15분 잠김)"
+                    msg.config(text=why, fg=ERR)
+        except queue.Empty:
+            pass
+        root.after(100, poll)
+
+    def click(ev=None):
+        if not st["busy"] and not st["done"]:
+            go()
+
+    btn.bind("<Button-1>", click)
+    btn.bind("<Enter>", lambda ev: (not st["busy"]) and btn.config(bg=ACC2))
+    btn.bind("<Leave>", lambda ev: (not st["busy"]) and btn.config(bg=ACC))
+    sw.bind("<Button-1>", lambda ev: set_mode("login" if st["mode"] == "signup" else "signup"))
+    root.bind("<Return>", click)
+    last = cfg.get("acct_last") or {}                      # 마지막에 친 아이디·이름·번호 (비밀번호는 저장하지 않는다)
+    e_id.insert(0, last.get("id") or cfg.get("acct_id") or "")
+    lno = last.get("no", cfg.get("no") if cfg.get("acct_id") else "")
+    if str(lno or "").isdigit() and int(lno):
+        e_no.insert(0, str(int(lno)))
+    e_nm.insert(0, last.get("name") or (cfg.get("name") if cfg.get("acct_id") else "") or os.environ.get("COMPUTERNAME", "") or socket.gethostname())
+    set_mode("login" if (e_id.get() or not setup) else "signup")
+    root.update_idletasks()
+    try:                                                   # 제목 막대도 어둡게 (윈도우 10 20H1·11)
+        h = ctypes.windll.user32.GetParent(root.winfo_id())
+        v = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(h), 20, ctypes.byref(v), 4)
+    except Exception:
+        pass
+    w, h2 = root.winfo_reqwidth(), root.winfo_reqheight()
+    root.geometry("+%d+%d" % ((root.winfo_screenwidth() - w) // 2, max(0, (root.winfo_screenheight() - h2) // 2 - px(40))))
+    root.deiconify()
+    root.attributes("-topmost", True)
+    root.after(100, poll)
+    root.after(16, anim)
+    root.mainloop()
+    return st["ok"]
+
+
 # ───────────────────────── 페어링 (손으로 PIN 넣지 않고) ─────────────────────────
 def pair_one(moonlight, addr, user, pw, name):
     """한 PC 페어링: Moonlight 를 정해둔 PIN 으로 페어링 시작 → 그 PC 의 Sunshine 에 같은 PIN 을 넣는다.
@@ -4537,33 +5223,6 @@ def pair_one(moonlight, addr, user, pw, name):
 
 
 # ───────────────────────── 보는 쪽 ─────────────────────────
-def conn_code(cfg):
-    """다른 PC 설치에 넣는 연결 코드 — 설치 파일(Setup-Hub)과 같은 모양.
-    MV2-base64(주소|포트|암호|Tailscale 가입 키) / 키가 없거나 지났으면 MV1-base64(주소|포트|암호).
-    돌려주는 것: (코드, 키 만료 datetime 또는 None, 안내 글). 만들 수 없으면 (None, None, 까닭)."""
-    import datetime
-    ip, port, tok = str(cfg.get("hub") or ""), cfg.get("port"), str(cfg.get("token") or "")
-    if not ip.startswith("100.") or not port or not tok:
-        return None, None, "이 PC 에 연결 정보가 없습니다 — 메인 PC 설치 파일을 다시 실행하세요"
-    ak, exp, why = "", None, ""
-    try:
-        if cfg.get("ts_authkey"):                          # 메인 PC — 설치 때 만든 가입 키 (90일)
-            exp = datetime.datetime.fromisoformat(str(cfg.get("ts_authkey_exp") or "")[:19])
-            if exp > datetime.datetime.now() + datetime.timedelta(days=1):
-                ak = dpapi(base64.b64decode(cfg["ts_authkey"]), False).decode("utf-8")
-            else:
-                why = "Tailscale 가입 키가 %s 에 끝났습니다" % exp.strftime("%Y-%m-%d")
-                exp = None
-        elif cfg.get("ts_join"):                           # 다른 PC — 연결 코드로 받아 둔 가입 키
-            ak = dpapi(base64.b64decode(cfg["ts_join"]), False).decode("utf-8")
-    except Exception as e:
-        log("연결 코드: 가입 키 읽기 실패", repr(e)[:120])
-        ak, exp, why = "", None, "Tailscale 가입 키를 읽지 못했습니다"
-    if ak and ak.startswith("tskey-auth-"):
-        return "MV2-" + base64.b64encode(("%s|%s|%s|%s" % (ip, port, tok, ak)).encode("utf-8")).decode("ascii"), exp, ""
-    return "MV1-" + base64.b64encode(("%s|%s|%s" % (ip, port, tok)).encode("utf-8")).decode("ascii"), None, why
-
-
 def pc_spec():
     """이 PC 사양 한 줄 — CPU·코어·램·그래픽카드·화면 (회사 바둑판이 왜 버벅이는지 집에서 보려고)."""
     import ctypes, winreg
@@ -4752,9 +5411,14 @@ def run_view(cfg):
         import traceback
         log("바둑판 오류", "".join(traceback.format_exception(*ei))[-1500:])
     root.report_callback_exception = tk_err
-    root.title("MoonView")
+    root.title(APP_NAME)
     try:                                                   # 프로그램 마크 (바둑판·큰 창 모두)
         root._icons = [tk.PhotoImage(master=root, data=d) for d in ICON_PNG]
+        if APP_NAME != "MoonView":                         # Manager: 설치 때 넣은 무지개 아이콘
+            im = Image.open(os.path.join(HERE, "moonview.ico"))
+            im.size = (256, 256)
+            im = im.convert("RGBA")
+            root._icons = [ImageTk.PhotoImage(im.resize((n, n), Image.LANCZOS), master=root) for n in (256, 48, 32, 16)]
         root.iconphoto(True, *root._icons)
     except Exception:
         pass
@@ -4785,13 +5449,13 @@ def run_view(cfg):
             pyw = sys.executable.replace("python.exe", "pythonw.exe")
             ico = os.path.join(here, "moonview.ico")
             try:                                                                  # 시작 메뉴 바로가기 (고정하면 이걸로)
-                start_link(os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs\MoonView.lnk"),
+                start_link(os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs", APP_NAME + ".lnk"),
                            pyw, os.path.join(here, "moonview.py"), ico)
             except Exception as e:
                 log("시작 메뉴 바로가기 실패", repr(e))
             vals = [(5, "MoonView.Board"),                                       # 프로그램 이름표
                     (2, '"%s" "%s" view' % (pyw, os.path.join(here, "moonview.py"))),   # 고정 아이콘을 누르면 실행할 명령
-                    (4, "MoonView")]                                             # 고정 아이콘 이름
+                    (4, APP_NAME)]                                               # 고정 아이콘 이름
             if os.path.exists(ico):
                 vals.append((3, ico + ",0"))                                     # 고정 아이콘 그림
             for n, s in vals:
@@ -4947,7 +5611,7 @@ def run_view(cfg):
                 btns[k].configure(bg="#7a7a7a" if k == name else "#fff", fg="#fff" if k == name else "#000")
             pages[name].pack(fill="both", expand=True)
 
-        for k, t in (("hot", "단축키"), ("layout", "PC 배치"), ("mon", "모니터링 화면"), ("code", "연결 코드")):
+        for k, t in (("hot", "단축키"), ("layout", "PC 배치"), ("mon", "모니터링 화면"), ("cap", "캡처")):
             btns[k] = tk.Button(left, text=t, font=FB, width=13, height=2, relief="flat", bg="#fff",
                                 command=lambda k=k: show(k))
             btns[k].pack(pady=3)
@@ -5082,61 +5746,6 @@ def run_view(cfg):
                           "※ 바꾼 화질은 PC 화면을 다음에 열 때부터 적용됩니다.",
                  bg="#fff", fg="#1f4fd8", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(8, 0))
 
-        # ── 연결 코드 (12-14 사용자: 설치 뒤 바탕화면 파일을 잃으면 다시 볼 곳이 없었다) ──
-        pg = pages["code"]
-        tk.Label(pg, text="연결 코드", bg="#fff", font=("맑은 고딕", 20)).pack(anchor="w")
-        tk.Frame(pg, bg="#000", height=2).pack(fill="x", pady=(4, 14))
-        code, exp, why = conn_code(cfg)
-        tk.Label(pg, text="다른 PC 에 문뷰를 설치할 때 이 코드를 붙여넣습니다.", bg="#fff", font=F).pack(anchor="w")
-        tk.Label(pg, text="이 코드는 내 PC 들의 열쇠입니다 — 남에게 보내거나 공개된 곳에 올리지 마세요.",
-                 bg="#fff", fg="#b91c1c", font=F).pack(anchor="w", pady=(2, 12))
-        if not code:
-            tk.Label(pg, text=why, bg="#fff", fg="#b91c1c", font=FB).pack(anchor="w")
-        else:
-            cv = tk.StringVar(value="●" * 40)
-            ent = tk.Entry(pg, textvariable=cv, font=("Consolas", 11), width=62, state="readonly", relief="solid", bd=1)
-            ent.pack(anchor="w", fill="x", ipady=6)
-            row = tk.Frame(pg, bg="#fff")
-            row.pack(anchor="w", pady=(10, 0))
-            msg_ = tk.Label(pg, text="", bg="#fff", fg="#15803d", font=F)
-
-            def c_show():
-                cv.set(code if cv.get() != code else "●" * 40)
-                b_show.configure(text="숨기기" if cv.get() == code else "보기")
-
-            def c_copy():
-                d.clipboard_clear()
-                d.clipboard_append(code)
-                msg_.configure(text="복사했습니다 — 다른 PC 설치 창에 붙여넣으세요 (Ctrl+V 또는 마우스 오른쪽 클릭)")
-
-            def c_save():
-                try:
-                    import ctypes
-                    from ctypes import wintypes
-                    buf = ctypes.create_unicode_buffer(260)
-                    ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf)   # 바탕화면 (OneDrive 로 옮겨졌어도)
-                    fp = os.path.join(buf.value or os.path.expanduser("~\\Desktop"), "문뷰_연결코드.txt")
-                    with open(fp, "w", encoding="utf-8-sig", newline="\r\n") as f:
-                        f.write("다른 PC 에 문뷰를 설치할 때 아래 연결 코드를 넣으세요.\n"
-                                "이 코드는 내 PC 들의 열쇠입니다 — 남에게 보내거나 공개된 곳에 올리지 마세요.\n\n%s\n" % code)
-                    msg_.configure(text="바탕화면에 '문뷰_연결코드.txt' 를 만들었습니다")
-                except Exception as e:
-                    msg_.configure(text="저장 실패: %s" % e, fg="#b91c1c")
-
-            b_show = tk.Button(row, text="보기", font=F, width=9, command=c_show)
-            b_show.pack(side="left", padx=(0, 6))
-            tk.Button(row, text="복사", font=FB, width=9, command=c_copy).pack(side="left", padx=6)
-            tk.Button(row, text="바탕화면에 저장", font=F, width=14, command=c_save).pack(side="left", padx=6)
-            msg_.pack(anchor="w", pady=(8, 0))
-            if exp:
-                note = "이 코드로 설치하면 다른 PC 는 Tailscale 로그인 없이 자동으로 붙습니다 (가입 키 %s 까지)." % exp.strftime("%Y-%m-%d")
-            elif code.startswith("MV2-"):
-                note = "이 코드로 설치하면 다른 PC 는 Tailscale 로그인 없이 자동으로 붙습니다."
-            else:
-                note = ((why + " — ") if why else "") + "이 코드로 설치하는 PC 는 Tailscale 로그인을 직접 해야 합니다.\n" \
-                       "자동으로 붙게 하려면 메인 PC 에서 메인 PC 설치 파일을 다시 실행해 Tailscale 키를 넣으세요."
-            tk.Label(pg, text=note, bg="#fff", fg="#555", font=F, justify="left", wraplength=620).pack(anchor="w", pady=(14, 0))
-
         # ── 모니터링 화면 ──
         pg = pages["mon"]
         tk.Label(pg, text="모니터링 화면 설정", bg="#fff", font=("맑은 고딕", 20)).pack(anchor="w")
@@ -5184,6 +5793,35 @@ def run_view(cfg):
                           "    게임 PC 부담이 커집니다. 처음 값: 500ms · 55%",
                  bg="#fff", fg="#666", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(10, 0))
 
+        # ── 캡처 (12-14 사용자 '저장하는 곳을 고를 수 있게') ──
+        pg = pages["cap"]
+        tk.Label(pg, text="캡처 저장 위치", bg="#fff", font=("맑은 고딕", 20)).pack(anchor="w")
+        tk.Frame(pg, bg="#000", height=2).pack(fill="x", pady=(4, 14))
+        cap_var = tk.StringVar(value=cap_dir(cfg))
+        g5 = tk.LabelFrame(pg, text=" 1:1 창 📷 캡처 단추로 찍은 그림을 저장할 폴더 ", bg="#fff", font=FB, padx=14, pady=12)
+        g5.pack(fill="x")
+        tk.Entry(g5, textvariable=cap_var, font=F, width=52, state="readonly", readonlybackground="#f7f7f7").pack(anchor="w", fill="x")
+        r7 = tk.Frame(g5, bg="#fff")
+        r7.pack(anchor="w", pady=(10, 0))
+
+        def cap_pick():
+            from tkinter import filedialog
+            p_ = filedialog.askdirectory(parent=d, title="캡처를 저장할 폴더", initialdir=cap_var.get(), mustexist=False)
+            if p_:
+                cap_var.set(os.path.normpath(p_))
+
+        def cap_open():
+            try:
+                os.makedirs(cap_var.get(), exist_ok=True)
+                os.startfile(cap_var.get())
+            except Exception as ex:
+                messagebox.showwarning("캡처", "폴더를 열 수 없습니다: %s" % ex, parent=d)
+        tk.Button(r7, text="폴더 바꾸기…", font=F, width=13, command=cap_pick).pack(side="left")
+        tk.Button(r7, text="폴더 열기", font=F, width=10, command=cap_open).pack(side="left", padx=6)
+        tk.Button(r7, text="처음 위치로", font=F, width=10, command=lambda: cap_var.set(cap_dir({}))).pack(side="left")
+        tk.Label(pg, text="※ 파일 이름은 '번호_이름_날짜시각.png' 로 저장됩니다. 처음 위치: 사진 폴더 → Moon Viewer 캡처",
+                 bg="#fff", fg="#666", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(10, 0))
+
         def num(var, lo, hi, name):
             try:
                 v = int(str(var.get()).strip())
@@ -5204,9 +5842,10 @@ def run_view(cfg):
             hk.clear()
             hk.update(work)
             kbps = min(40, max(5, int(kb_var.get()))) * 1000
-            cfg.update(hotkeys=work, hotkeys_off=off_var.get(), cols=cols, ratio=[rwv, rhv], vid_kbps=kbps)
+            cd_ = "" if cap_var.get() == cap_dir({}) else cap_var.get()   # 처음 위치면 비워 둔다 (사진 폴더가 바뀌어도 따라가게)
+            cfg.update(hotkeys=work, hotkeys_off=off_var.get(), cols=cols, ratio=[rwv, rhv], vid_kbps=kbps, cap_dir=cd_)
             save_cfg_items({"hotkeys": work, "hotkeys_off": off_var.get(), "cols": cols, "ratio": [rwv, rhv],
-                            "vid_kbps": kbps})
+                            "vid_kbps": kbps, "cap_dir": cd_})
             mk.set(hk, off_var.get())
             st["relayout"] = True
             old = st.get("mon") or {}
@@ -5387,9 +6026,21 @@ def run_view(cfg):
     menubar = tk.Menu(root)
     m_opt = tk.Menu(menubar, tearoff=0)
     m_opt.add_command(label="환경 설정 (단축키)…", command=lambda: settings_dialog("hot"))
-    m_opt.add_command(label="연결 코드 보기…", command=lambda: settings_dialog("code"))
     m_opt.add_command(label="PC 배치 설정…", command=lambda: settings_dialog("layout"))
     m_opt.add_command(label="모니터링 화면 설정…", command=lambda: settings_dialog("mon"))
+    m_opt.add_command(label="캡처 저장 위치…", command=lambda: settings_dialog("cap"))
+    if cfg.get("acct_tok"):                                # 계정으로 로그인한 바둑판 (12-14)
+        def mk_inst():
+            from tkinter import messagebox
+            if not messagebox.askyesno("조종받는 PC 설치 파일", "바탕화면에 새로 만듭니다.\n새로 만들면 예전에 만든 설치 파일은 더 못 씁니다 (이미 붙은 PC 는 그대로).\n만들까요?", parent=root):
+                return
+
+            def th():
+                path, why = acct_make_installer(cfg, acct_tok(cfg))
+                root.after(0, lambda: messagebox.showinfo("조종받는 PC 설치 파일", ("바탕화면에 '%s' 를 만들었습니다.\n조종할 PC 에서 실행하세요 (남에게 주지 마세요)" % ACCT_EXE_NAME) if path else ("만들지 못했습니다: " + why), parent=root))
+            threading.Thread(target=th, daemon=True).start()
+        m_opt.add_separator()
+        m_opt.add_command(label="조종받는 PC 설치 파일 만들기…", command=mk_inst)
     menubar.add_cascade(label="옵션", menu=m_opt)
     m_view = tk.Menu(menubar, tearoff=0)
     m_view.add_command(label="메인 리스트", command=lambda: show_tab("list"))
@@ -5418,6 +6069,8 @@ def run_view(cfg):
         tab_paint()
         for f in (grid, lst_fr, copy_fr):
             f.pack_forget()
+        if name != "copy":
+            copy_mirror_stop()
         if name == "list":
             lst_fr.pack(fill="both", expand=True, padx=4, pady=4)
             view["lst_t"] = 0.0
@@ -5442,9 +6095,20 @@ def run_view(cfg):
         if sig == copy["sig"] and not force:
             return
         copy["sig"] = sig
-        for w in copy_fr.winfo_children():
+        if not copy.get("cv"):                             # 메인 화면 칸 (12-14 사용자: 체크한 첫 PC 화면을 여기에 — 누르면 나머지도 같이)
+            copy["head"] = tk.Frame(copy_fr, bg=BG)
+            copy["head"].pack(side="top", fill="x")
+            copy["cap"] = tk.Label(copy_fr, bg=BG, fg="#ffd166", font=("맑은 고딕", 11, "bold"), anchor="w")
+            copy["cap"].pack(side="top", fill="x", padx=6, pady=(6, 2))
+            cv = copy["cv"] = tk.Canvas(copy_fr, bg="#000", highlightthickness=0, cursor="crosshair")
+            cv.pack(side="top", fill="both", expand=True)
+            for b_ in (1, 3):
+                cv.bind("<ButtonPress-%d>" % b_, lambda e, b_=b_: copy_mirror_click(e, "d", b_))
+                cv.bind("<ButtonRelease-%d>" % b_, lambda e, b_=b_: copy_mirror_click(e, "u", b_))
+            root.after(100, copy_mirror_tick)
+        for w in copy["head"].winfo_children():
             w.destroy()
-        top = tk.Frame(copy_fr, bg=BG)
+        top = tk.Frame(copy["head"], bg=BG)
         top.pack(side="top", fill="x", pady=(2, 8))
         tk.Button(top, text="동시 클릭 끄기" if copy["on"] else "동시 클릭 켜기", font=("맑은 고딕", 11, "bold"),
                   bg="#ef4444" if copy["on"] else "#16a34a", fg="#fff", relief="flat", padx=16,
@@ -5459,10 +6123,10 @@ def run_view(cfg):
         tk.Button(top, text="모두 해제", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat", padx=10,
                   command=lambda: all_set(False)).pack(side="left", padx=4)
         tk.Label(top, bg=BG, fg="#c9d1d9", font=("맑은 고딕", 10), justify="left",
-                 text="켜 두면 한 PC 화면(고화질·큰 창)에서 누른 자리를 체크한 PC 들도 똑같이 누릅니다.\n"
-                      "마우스 왼쪽·오른쪽 클릭만 · 집 메인 PC 는 빠집니다 · 게임이 다른 PC 는 체크하지 마세요."
+                 text="체크한 첫 번째 PC 화면이 아래에 나옵니다 — 그 화면을 누르면 그 PC 를 누르고,\n"
+                      "[동시 클릭 켜기] 면 체크한 나머지 PC 들도 같은 자리를 누릅니다 (왼쪽·오른쪽 클릭만 · 집 메인 PC 는 빠짐)."
                  ).pack(side="left", padx=12)
-        box = tk.Frame(copy_fr, bg=BG)
+        box = tk.Frame(copy["head"], bg=BG)
         box.pack(side="top", fill="both", expand=True)
         copy["vars"].clear()
         for i, a in enumerate(ags):
@@ -5471,10 +6135,11 @@ def run_view(cfg):
             def changed(aid=a["id"], var=v):
                 (copy["ids"].add if var.get() else copy["ids"].discard)(aid)
                 save_cfg_items({"copy_ids": sorted(copy["ids"])})
+                copy["t"] = 0.0                            # 메인 PC 가 바뀌었을 수 있다 — 바로 다시 고른다
             txt = ("%d " % a["no"] if a["no"] else "") + a["name"] + ("" if a["online"] else "  (끊김)")
             tk.Checkbutton(box, text=txt, variable=v, command=changed, bg=BG, fg="#fff" if a["online"] else "#888",
                            selectcolor="#1f6feb", activebackground=BG, activeforeground="#fff", anchor="w",
-                           font=("맑은 고딕", 10)).grid(row=i // 4, column=i % 4, sticky="w", padx=10, pady=3)
+                           font=("맑은 고딕", 10)).grid(row=i // 6, column=i % 6, sticky="w", padx=8, pady=1)
             copy["vars"][a["id"]] = v
 
     def copy_toggle():
@@ -5484,6 +6149,94 @@ def run_view(cfg):
         log("메인 복사", "켬" if copy["on"] else "끔", len(copy_targets()))
         tab_paint()
         copy_build(True)
+
+    def copy_main():
+        """체크한 PC 중 첫 번째(번호 순)·켜진 것 — 메인 복사 화면에 띄울 PC."""
+        with lock:
+            ags = sorted((a for a in st["agents"] if a["online"] and a["id"] in copy["ids"] and not copy_skip(a)),
+                         key=lambda a: (a["no"] or 9999, a["name"]))
+        return ags[0] if ags else None
+
+    def copy_mirror_stop():
+        if copy.get("focus") and not big["win"] and st["focus"][0] == copy["focus"]:
+            send_focus(None)
+        copy["focus"] = None
+
+    def copy_mirror_tick():
+        """메인 복사 탭이 보이는 동안만 — 메인 PC 큰 그림을 받아 칸에 맞춰 그린다 (큰 창이 열려 있으면 그쪽이 먼저)."""
+        root.after(60, copy_mirror_tick)
+        if view["tab"] != "copy" or not copy.get("cv"):
+            return
+        cv = copy["cv"]
+        W, H = cv.winfo_width(), cv.winfo_height()
+        if W < 50 or H < 50:
+            return
+        now = time.time()
+        if now - copy.get("t", 0.0) > 1.0:                 # 1초마다 메인 PC 다시 확인
+            copy["t"] = now
+            m = copy_main()
+            copy["main"] = m
+            n = len([t for t in copy_targets() if not m or t != m["id"]])
+            copy["cap"].configure(text=("메인: %s%s   →   누르면 %s" % (("%d " % m["no"]) if m["no"] else "", m["name"],
+                                        ("체크한 나머지 %d대도 같은 자리를 누릅니다 ● 동시 클릭 켜짐" % n) if copy["on"] else "이 PC 만 누릅니다 (동시 클릭 꺼짐)"))
+                                  if m else "위에서 PC 를 체크하세요 — 체크한 첫 번째 PC 화면이 여기에 나옵니다")
+            want = m["id"] if m else None
+            if not big["win"] and want and (st["focus"][0] != want or st["focus"][1] != min(W, 1920)):
+                send_focus(want, min(W, 1920))
+            elif not want:
+                copy_mirror_stop()
+            copy["focus"] = want
+            if not m:
+                cv.delete("all")
+                copy["img"] = None
+        m = copy.get("main")
+        if not m or big["win"]:
+            return
+        with lock:
+            b = st["big"] if st["big"] and st["big"][0] == m["id"] else None
+            if b:
+                st["big"] = None
+            th = st["thumbs"].get(m["id"])
+        jpg = b[1] if b else (th if not copy.get("got_big") or copy.get("img_id") != m["id"] else None)
+        if not jpg or jpg is copy.get("last_jpg"):
+            return
+        copy["last_jpg"] = jpg
+        copy["got_big"] = bool(b)
+        try:
+            im = Image.open(io.BytesIO(jpg)).convert("RGB")
+            k = min(W / im.width, H / im.height)
+            w2, h2 = max(1, int(im.width * k)), max(1, int(im.height * k))
+            im = im.resize((w2, h2), Image.BILINEAR)
+            ph = ImageTk.PhotoImage(im, master=root)
+            x0, y0 = (W - w2) // 2, (H - h2) // 2
+            if copy.get("img_item") and copy.get("img_wh") == (W, H):
+                cv.itemconfigure(copy["img_item"], image=ph)
+                cv.coords(copy["img_item"], x0, y0)
+            else:
+                cv.delete("all")
+                copy["img_item"] = cv.create_image(x0, y0, image=ph, anchor="nw")
+                copy["img_wh"] = (W, H)
+            copy["img"], copy["img_id"], copy["box"] = ph, m["id"], (x0, y0, w2, h2)
+        except Exception as ex:
+            log("메인 복사 화면 오류", repr(ex)[:120])
+
+    def copy_mirror_click(e, t, b):
+        m, bx = copy.get("main"), copy.get("box")
+        if not m or not bx or copy.get("img_id") != m["id"]:
+            return
+        x, y = (e.x - bx[0]) / bx[2], (e.y - bx[1]) / bx[3]
+        if t == "d" and not (0 <= x <= 1 and 0 <= y <= 1):
+            return
+        x, y = round(min(1.0, max(0.0, x)), 5), round(min(1.0, max(0.0, y)), 5)
+        if t == "d":
+            copy.setdefault("mdown", set()).add(b)
+        elif b not in copy.get("mdown", set()):
+            return
+        else:
+            copy["mdown"].discard(b)
+        send_ev(m["id"], {"t": t, "b": b, "x": x, "y": y})
+        if copy["on"]:
+            copy_send(m["id"], t, b, x, y)
 
     def copy_targets():
         with lock:
@@ -5548,7 +6301,7 @@ def run_view(cfg):
     lsty = ttk.Style(root)
     lsty.configure("Lst.Treeview", font=("맑은 고딕", 11), rowheight=30)
     lsty.configure("Lst.Treeview.Heading", font=("맑은 고딕", 11, "bold"))
-    LCOLS = (("upd", "업데이트", 125), ("no", "번호", 50), ("name", "설정이름", 440), ("addr", "접속 아이피", 125),
+    LCOLS = (("upd", "업데이트", 125), ("no", "번호", 50), ("name", "설정이름", 440), ("addr_old", "기존 아이피", 135), ("addr", "접속 아이피", 125),
              ("cpu_nm", "CPU", 160), ("cpu", "CPU 사용량", 100), ("gpu_nm", "그래픽카드", 200), ("gpu", "GPU 사용량", 100),
              ("mb_nm", "메인보드", 230),
              ("disk", "Hdd 남은용량", 112), ("ram", "램 사용량", 118),
@@ -5579,7 +6332,7 @@ def run_view(cfg):
             res = x.get("res")
             need = a["online"] and ver_tuple(a.get("ver")) < ver_tuple(AGENT_VER)   # 게임 PC 쪽 코드가 옛 것
             vals = ("⬆ 업데이트 필요" if need else ("최신" if a["online"] else ""),
-                    "%s번" % a["no"] if a["no"] else "", "  " + a["name"], a.get("addr", ""),
+                    "%s번" % a["no"] if a["no"] else "", "  " + a["name"], a.get("addr_old", ""), a.get("addr", ""),
                     x.get("cpu_nm", ""), "%d%%" % x["cpu"] if "cpu" in x else "",
                     x.get("gpu_nm", ""), "%d%%" % x["g_use"] if "g_use" in x else "", x.get("mb_nm", ""),
                     "%d GB" % x["disk_gb"] if "disk_gb" in x else "",
@@ -5736,7 +6489,7 @@ def run_view(cfg):
         if col in ("#2", "#3"):                            # 번호·설정이름 칸은 바꾸기 (12-14)
             rename_dialog(row)
         else:
-            zoom(row)
+            zoom_up(row)
 
     ltv.bind("<Double-Button-1>", lst_dbl)
     ltv.bind("<Button-3>", lambda e: ltv.identify_row(e.y) and (select(ltv.identify_row(e.y)), pc_menu(e, ltv.identify_row(e.y))))
@@ -5888,7 +6641,7 @@ def run_view(cfg):
     def hot(acts, ctx, key=False):
         """단축키 하나 처리. ctx: board(바둑판) · big(1:1 일반 창) · moon(1:1 Moonlight 화면)."""
         order = ["open", "prev", "next", "first", "file"] if ctx == "board" else \
-            ["close", "prev", "next", "first", "max", "zoom", "mouse", "minimize", "file"]
+            ["close", "prev", "next", "first", "max", "zoom", "mouse", "minimize", "file", "cap"]
         act = next((a for a in order if a in acts), None)
         if not act:
             return
@@ -5970,6 +6723,15 @@ def run_view(cfg):
             toggle_crop()
         elif act == "mouse" and ctx == "moon":
             threading.Thread(target=MoonKeys.send, args=(0x5A,), daemon=True).start()       # Ctrl+Alt+Shift+Z
+        elif act == "cap":                                 # 📷 지금 보는 1:1 화면을 그림 파일로 (12-14)
+            h = MoonKeys.stream_window(mpid) if ctx == "moon" and mpid else (big.get("hwnd") if ctx == "big" and big["win"] else None)
+            ag = next((x for x in st["agents"] if x["id"] == cur), None) or {}
+            if h:
+                def th(h=h, ag=ag):
+                    path, why = capture_hwnd(h, ag.get("no"), ag.get("name") or cur or "", cap_dir(cfg))
+                    log("캡처", path or why)
+                    root.after(0, lambda: tb_flash("✓ 캡처 저장됨 — %s" % os.path.dirname(path) if path else "캡처 실패: " + why))
+                threading.Thread(target=th, daemon=True).start()
         elif act == "file":                                # ⇆ 파일 주고받기 — 지금 보는(고른) PC 와
             if cur:
                 file_window(cur)
@@ -5994,7 +6756,9 @@ def run_view(cfg):
 
     # ── 1:1 창 위 단추 띠 (리모트티처럼 · 유리 느낌 둥근 띠 + 말풍선 설명) ──
     # 띠는 그림 한 장(그림자·둥근 모서리까지)을 윈도우가 그대로 겹쳐 그리게 한다 (UpdateLayeredWindow).
-    TB_BTNS = (("zoom", "클라 하나만 크게 ↔ 전체 화면"), ("file", "파일 주고받기 (이 PC ↔ 그 PC)"), ("max", "최대화 ↔ 원래 크기"), ("close", "1:1 창 닫기"),
+    TB_BTNS = (("cap", "화면 캡처 (저장 폴더는 환경 설정 → 캡처)"),   # 돋보기 자리에 캡처 (12-14 사용자)
+               ("file", "파일 주고받기 (이 PC ↔ 그 PC)"),
+               ("max", "최대화 ↔ 원래 크기"), ("close", "1:1 창 닫기"),
                ("hide", "메뉴 숨기기"), None, ("first", "처음 PC 로"), ("prev", "이전 PC 로"), ("next", "다음 PC 로"))
     TB_MINI = (("show", "메뉴 보이기"), ("max", "최대화 ↔ 원래 크기"))   # 메뉴를 숨겼을 때 남는 작은 띠
     TB_TINT = {"file": ((253, 186, 116), (234, 88, 12)), "close": ((255, 128, 128), (239, 68, 68)), "prev": ((125, 185, 255), (37, 99, 235)),
@@ -6028,6 +6792,11 @@ def run_view(cfg):
         """단추 그림 (32칸 기준 좌표를 k 배로)."""
         P = lambda px, py: (x + px * k, y + py * k)
         wd = lambda v: max(1, int(round(v * k)))
+        if act == "cap":                                   # 사진기
+            dr.rounded_rectangle([P(5.5, 10.5), P(26.5, 25)], radius=3 * k, outline=col, width=wd(2.4))
+            dr.polygon([P(11, 10.5), P(13, 7), P(19, 7), P(21, 10.5)], fill=col)
+            dr.ellipse([P(11.5, 13.2), P(20.5, 22.2)], outline=col, width=wd(2.4))
+            dr.ellipse([P(22, 12.6), P(24.2, 14.8)], fill=col)
         if act == "zoom":
             dr.ellipse([P(7.5, 7.5), P(19.5, 19.5)], outline=col, width=wd(2.6))
             dr.line([P(18, 18), P(24.5, 24.5)], fill=col, width=wd(3.6))
@@ -6302,6 +7071,16 @@ def run_view(cfg):
         tb_layer(tb["tip"], im, bx, by)
         tb["tip"].attributes("-topmost", True)
 
+    def tb_flash(text):
+        """캡처 같은 단추를 누른 뒤 띠 아래에 2초 동안 짧은 알림."""
+        if not tb["shown"]:
+            return
+        im = tb_tip_render(text, "")
+        tb["tipkey"] = "_flash"
+        tb_layer(tb["tip"], im, tb["shown"][0], tb["shown"][1] + tb.get("size", (0, 40))[1])
+        tb["tip"].attributes("-topmost", True)
+        root.after(2000, lambda: tb["tipkey"] == "_flash" and (tb.update(tipkey=None), tb_off(tb["tip"])))
+
     def tb_motion(e):
         if tb["drag"]:                                     # 빈 곳을 잡고 끄는 중 — 띠만 따라 옮긴다
             sx, sy, (px, py) = tb["drag"]
@@ -6543,11 +7322,22 @@ def run_view(cfg):
         except Exception as ex:
             log("두 번째 클릭 막기 오류", repr(ex))
 
+    def zoom_up(aid, t0=None):
+        """마우스 단추를 손에서 뗀 뒤에 연다 — 누른 채로 1:1 화면이 뜨면 새 화면이 '눌림'만 받고 뗌은 바둑판이 가져가
+        그 PC 에서 마우스가 눌린 채 남아 다른 창을 끌고 다녔다 (12-14 사용자)."""
+        import ctypes
+        t0 = t0 or time.time()
+        k = ctypes.windll.user32.GetAsyncKeyState
+        if (k(0x01) & 0x8000 or k(0x02) & 0x8000) and time.time() - t0 < 2.0:
+            root.after(15, lambda: zoom_up(aid, t0))
+            return
+        zoom(aid)
+
     def tile_click(aid):
         """칸은 두 번 눌러야 열린다 (사용자 지시). cfg one_click=true 면 한 번에 열림."""
         select(aid)
         if cfg.get("one_click", False):
-            zoom(aid)
+            zoom_up(aid)
             eat_clicks()
 
     def select(aid):
@@ -8990,7 +9780,7 @@ def run_view(cfg):
                 w.bind("<Enter>", lambda e, k=a["id"]: hover_enter(k))
                 w.bind("<Leave>", lambda e: hover_leave())
                 w.bind("<Button-1>", lambda e, k=a["id"]: tile_click(k))
-                w.bind("<Double-Button-1>", lambda e, k=a["id"]: None if cfg.get("one_click", False) else zoom(k))
+                w.bind("<Double-Button-1>", lambda e, k=a["id"]: None if cfg.get("one_click", False) else zoom_up(k))
                 w.bind("<Button-3>", lambda e, k=a["id"]: pc_menu(e, k))
             cells[a["id"]] = {"frame": fr, "lbl": lbl, "photo": blank, "cw": cw, "ch": ch}
 
@@ -8999,8 +9789,21 @@ def run_view(cfg):
     def thumb_work():
         """작은 그림 풀기·줄이기를 바둑판 밖 일꾼이 — 예전엔 Tk 가 직접 해서 큰 창이 열려 있으면 0.2초에 2칸만 바꿨고,
         22대면 한 칸이 2초 넘게 늦었다 (12-14 사용자 '바둑판 움직임이 많이 느리다')."""
+        import ctypes
+        from ctypes import wintypes
+        u_ = ctypes.windll.user32
+        pid_ = wintypes.DWORD()
+        nxt = 0.0
         while True:
             time.sleep(0.05)
+            moon_ = False
+            if opened:                                     # 고화질(Moonlight) 1:1 이 맨 앞에 있어도 같이
+                u_.GetWindowThreadProcessId(u_.GetForegroundWindow(), ctypes.byref(pid_))
+                moon_ = pid_.value in opened.values()
+            if big["win"] or moon_:                                 # 1:1 큰 창을 보는 동안엔 뒤 바둑판 작은 그림을 3초에 한 번만 푼다 —
+                if time.time() < nxt:                      # 1초 41장씩 같이 풀어 1:1 그리기가 밀리고 10초마다 0.1~0.18초 멈췄다 (12-14 측정)
+                    continue
+                nxt = time.time() + 3.0
             try:
                 with lock:
                     todo = [(k, st["thumbs"][k]) for k in st["dirty"] if k in cells and k in st["thumbs"]]
@@ -9158,11 +9961,13 @@ def main():
         except Exception as e:
             print("실패 %r" % e)
         return
-    if not args or args[0] not in ("hub", "agent", "view", "setup", "guard", "check"):
+    if not args or args[0] not in ("hub", "agent", "view", "setup", "guard", "check", "login", "client"):
         print(__doc__)
         return
     ROLE = args[0]
     cfg = load_cfg(make_token=(ROLE == "hub"))
+    global APP_NAME
+    APP_NAME = app_name(cfg)
     if ROLE == "check":                                    # 바탕화면 '문뷰 점검' (암호가 없어도 그걸 알려 준다)
         run_check(cfg)
         return
@@ -9172,6 +9977,26 @@ def main():
             return
         run_setup(cfg)
         return
+    if ROLE == "login":                                    # 설치 때 뜨는 로그인 창: login manager | login client
+        run_login(cfg, args[1] if args[1:2] in (["manager"], ["client"]) else "manager")
+        return
+    if ROLE == "client":                                   # 바탕화면 'Moon Viewer Client': 번호·이름 바꾸기 / 다시 로그인
+        if run_login(cfg, "client_edit"):
+            restart_agent()
+        return
+    if ROLE == "view" and cfg.get("acct_tok") and cfg.get("acct_auto") is False:   # 자동 로그인 끈 메인 PC: 로그인부터
+        if not run_login(cfg, "main"):
+            return
+    if ROLE == "view" and cfg.get("acct_tok"):             # 계정 바둑판: 서버 PC 정보를 늘 새로 받는다
+        acct_refresh(cfg)
+        if not cfg["token"]:
+            import tkinter as tk
+            from tkinter import messagebox
+            r_ = tk.Tk()
+            r_.withdraw()
+            messagebox.showinfo("문뷰", "아직 붙은 PC 가 없습니다.\n바탕화면의 '%s' 를 조종할 PC 에서 실행하세요." % ACCT_EXE_NAME)
+            r_.destroy()
+            return
     for i in range(1, len(args) - 1, 2):                    # --name 값 --no 값 … (시험용)
         k = args[i].lstrip("-")
         if k in cfg:

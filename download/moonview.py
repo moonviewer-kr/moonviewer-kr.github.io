@@ -79,7 +79,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.131"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.132"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -996,6 +996,7 @@ def vid_prio(on):
 
 FF = {"enc": None, "bad": {}}                              # bad: 안 된 압축기 → 그때 시각 (5분 동안은 다시 안 해 봄)
 FF_SRC = {"dda": "ddagrab=output_idx=0:framerate=%d:draw_mouse=0",                 # 화면 찍기 방식 (시험으로 고른다)
+          "dda0": "ddagrab=output_idx=0:framerate=%d:draw_mouse=0:dup_frames=0",   # 그래픽 메모리가 모자란 PC: 바뀐 그림만 찍어 압축 (12-14 1660S 버퍼링)
           "ddadl": "ddagrab=output_idx=0:framerate=%d:draw_mouse=0,hwdownload,format=bgra",
           "gfx": "gfxcapture=monitor_idx=0:capture_cursor=0:max_framerate=%d",
           "dda12": "ddagrab=output_idx=0:framerate=%d:draw_mouse=0,scale_d3d11=format=nv12",   # 그래픽카드 안에서 nv12 로 바꿔 넘김 (AMD 는 bgra 를 바로 못 받아 error 18)
@@ -1187,7 +1188,7 @@ def ff_reap(th, res):
 
 def ff_key(enc, src="dda"):
     """'안 되는 것' 기록 이름 — 찍기 방식이 다르면 따로 (옛 기록 'h264_amf' = ddagrab+AMF 가 안 된 것)."""
-    src = FF_SRC_FOR.get(enc, src) if src == "dda" else src
+    src = FF_SRC_FOR.get(enc, src) if src in ("dda", "dda0") else src
     return enc if src == "dda" else "%s@%s" % (enc, src)
 
 
@@ -1204,6 +1205,29 @@ def ff_brief(f):
     return any("initialize capture component" in e for e in f.err)
 
 
+HWP = {}
+LOWV = {"t": 0.0, "v": False}
+
+
+def low_vram():
+    """그래픽 메모리가 6GB 이하이고 85% 넘게 찬 PC (1660S·1060·1650 — 12-14 사용자 '버퍼링에 고생중'). 1분마다 다시 본다.
+    이런 PC 는 화면이 안 바뀐 순간에도 1초 60번 같은 그림을 찍어 압축하던 것을 바뀐 그림만 하게 한다 (화질·크기는 그대로)."""
+    if time.time() - LOWV["t"] < 60:
+        return LOWV["v"]
+    LOWV["t"] = time.time()
+    try:
+        tot = hw_names(HWP).get("g_tot") or 0
+        used = (gpu_mem() or {}).get("ded", 0) / 1024
+        LOWV["v"] = bool(tot) and tot <= 6 and used >= tot * 0.85
+    except Exception:
+        LOWV["v"] = False
+    return LOWV["v"]
+
+
+def ff_src():
+    return "dda0" if low_vram() else "dda"
+
+
 def ff_start(fps, kbps, src="dda", wait=4):
     """그래픽카드 직접 압축 시작 — 첫 키 장이 나오면 돌려준다 (4초 안에 안 나오면 다음 압축기, 둘 다 안 되면 None)."""
     if not ff_path():
@@ -1214,7 +1238,7 @@ def ff_start(fps, kbps, src="dda", wait=4):
         if time.time() - FF["bad"].get(key, 0) < 300 or key in never:
             continue
         for k in range(6):                                 # AMD 찍기는 앞 찍기가 덜 풀려 'Failed to initialize capture component' 가 날 때가 있어 몇 번 더 (12-13 no4)
-            f = FFStream(enc, fps, kbps, FF_SRC_FOR.get(enc, src) if src == "dda" else src)
+            f = FFStream(enc, fps, kbps, FF_SRC_FOR.get(enc, src) if src in ("dda", "dda0") else src)
             t0 = time.time()
             while not f.ready and not f.dead and time.time() - t0 < wait:
                 time.sleep(0.02)
@@ -1329,12 +1353,13 @@ def vid_send(cfg, req):
 
         def ff_pump(f):
             """그래픽카드 직접 압축 쪽을 보낸다 — 미리 받기로 내려가거나 ffmpeg 가 멈추면 돌아온다."""
-            info(f.enc + " (그래픽카드 직접%s)" % ("" if way == "auto" else " " + way), 0, 0)
+            info(f.enc + " (그래픽카드 직접%s)" % (("" if f.src != "dda0" else " · 바뀐 장만") if way == "auto" else " " + way), 0, 0)
+            lim = 0 if f.src == "dda0" else 25             # 바뀐 장만 보내면 안 움직이는 화면(절전 등)은 장수가 0 에 가깝다 — 느린 것과 구별이 안 돼 CPU 압축으로 넘기지 않는다
             w5 = {"t": time.time(), "n": 0, "low": 0}
             while not dead[0]:
                 if way == "auto" and time.time() - w5["t"] >= 5:   # 보는 중인데 1초 25장도 안 나옴 (두 번 연속) — 그래픽 메모리가 꽉 찬 바쁜 PC
                     per = w5["n"] / (time.time() - w5["t"])
-                    w5["low"] = w5["low"] + 1 if ctl["rate"] >= 30 and per < 25 else 0
+                    w5["low"] = w5["low"] + 1 if ctl["rate"] >= 30 and per < lim else 0
                     w5.update(t=time.time(), n=0)
                     if w5["low"] >= 2:                     # 12-13 no9 실측: 그래픽카드 압축 10.6장·멈춤 있음 ↔ CPU 압축 22~32장·멈춤 0
                         PYX_UNTIL[0] = time.time() + 3600
@@ -1350,6 +1375,8 @@ def vid_send(cfg, req):
                 try:
                     it = f.q.get(timeout=3)
                 except queue.Empty:
+                    if time.time() - sk["t"] >= 5:         # 바뀐 장만 보내면 절전 화면처럼 안 움직일 때 한참 보낼 게 없다 — 5초마다 알려 바둑판이 30초 기다리다 끊지 않게
+                        tick(0, 0.0, 0.0, "직접" if f.src != "dda0" else "직접·바뀐 장만")
                     continue
                 if it is None:                             # 멈춤 (잠금 화면·해상도 바뀜 등) — 다시 시작해 본다
                     log("그래픽카드 직접 압축 멈춤", " / ".join(f.err))
@@ -1358,7 +1385,7 @@ def vid_send(cfg, req):
                 t2 = time.perf_counter()
                 send_msg(s, T_VID, it[1])
                 w5["n"] += 1
-                tick(1, 0.0, time.perf_counter() - t2, "직접")
+                tick(1, 0.0, time.perf_counter() - t2, "직접" if f.src != "dda0" else "직접·바뀐 장만")
 
         def dda_close(i):
             try:
@@ -1421,7 +1448,7 @@ def vid_send(cfg, req):
                         elif not pstart.is_alive():
                             return ("pyav", pstart.pres.get("p"))
                     elif not fstart:
-                        fstart = threading.Thread(target=lambda r=res: r.update(f=ff_start(fps, kbps, wait=10)), daemon=True)   # 바쁜 PC 는 첫 장까지 몇 초
+                        fstart = threading.Thread(target=lambda r=res: r.update(f=ff_start(fps, kbps, ff_src(), wait=10)), daemon=True)   # 바쁜 PC 는 첫 장까지 몇 초
                         fstart.start()
                         st.update(fstart=fstart, res=res)
                     elif not fstart.is_alive():
@@ -1562,7 +1589,7 @@ def vid_send(cfg, req):
                         return None
                     if ctl["rate"] >= 30 and ff_can() and not f and not fstart:
                         res = {}                           # 보는 중으로 올라감 — 그래픽카드 직접 압축을 뒤에서 준비 (그동안 이쪽이 계속 보냄)
-                        fstart = threading.Thread(target=lambda r=res: r.update(f=ff_start(fps, kbps)), daemon=True)
+                        fstart = threading.Thread(target=lambda r=res: r.update(f=ff_start(fps, kbps, ff_src())), daemon=True)
                         fstart.res = res
                         fstart.start()
                     if fstart and not fstart.is_alive():
@@ -1626,7 +1653,7 @@ def vid_send(cfg, req):
                     break
                 f.gpu_high()
             elif way == "auto" and ctl["rate"] >= 30 and not has_av:   # PyAV 없음 — 바로 그래픽카드 직접 압축
-                f = ff_start(fps, kbps, wait=10)
+                f = ff_start(fps, kbps, ff_src(), wait=10)
             if not f:
                 if not has_av:                             # PyAV 없음 (no3): 미리 받기는 안 보냄 (그래픽 메모리 아끼기), 보기만 그래픽카드 직접
                     if ctl["rate"] < 30:

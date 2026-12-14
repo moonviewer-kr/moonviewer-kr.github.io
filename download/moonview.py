@@ -80,7 +80,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.160"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.164"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -2227,6 +2227,14 @@ def do_input(ev):
         u.mouse_event(BTN[int(ev["b"])][0 if t == "d" else 1], 0, 0, 0, 0)
     elif t == "w":
         u.mouse_event(0x0800, 0, 0, int(ev.get("d", 0)), 0)  # 바퀴 (+120 위, -120 아래)
+    elif t == "r":                                         # 1:1 에 들어올 때: 눌린 채 남은 단추만 뗀다 (안 눌린 단추를 떼면 게임이 클릭으로 볼 수 있어 그건 안 함)
+        gone = []
+        for vk, b in ((0x01, 1), (0x02, 3), (0x04, 2)):
+            if u.GetAsyncKeyState(vk) & 0x8000:
+                u.mouse_event(BTN[b][1], 0, 0, 0, 0)
+                gone.append(b)
+        if gone:
+            log("1:1 들어올 때 눌린 채였던 마우스 단추를 뗌", gone)
     elif t == "k":
         vk = int(ev.get("v", 0)) & 0xFF
         if vk:
@@ -2877,6 +2885,32 @@ def agent_stats(prev):
                 if k.GetDiskFreeSpaceExW(root, ctypes.byref(f), None, None):
                     free += f.value
         d["disk_gb"] = round(free / 1024 ** 3)
+    except Exception:
+        pass
+    try:                                                   # [진단 12-15 '켜 둘수록 렉이 쌓인다'] Moon Viewer 자신이 쌓는 것: 메모리·핸들·그림 핸들·스레드 · ffmpeg 수
+        class PMC(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("pf", wintypes.DWORD)] + [(n, ctypes.c_size_t) for n in ("peak", "ws", "a", "b", "c", "e", "pu", "pp")]
+        me = ctypes.c_void_p(-1)                           # 이 프로세스 (가짜 핸들 -1 — 정수로 넘기면 64비트에서 잘림)
+        pm = PMC()
+        pm.cb = ctypes.sizeof(PMC)
+        ctypes.windll.psapi.GetProcessMemoryInfo(me, ctypes.byref(pm), pm.cb)
+        hc = wintypes.DWORD()
+        k.GetProcessHandleCount(me, ctypes.byref(hc))
+        d["mv"] = [round(pm.pu / 2 ** 20), hc.value, u.GetGuiResources(me, 0), threading.active_count()]
+
+        class PE(ctypes.Structure):
+            _fields_ = [("sz", wintypes.DWORD), ("u", wintypes.DWORD), ("pid", wintypes.DWORD), ("h", ctypes.c_void_p), ("m", wintypes.DWORD),
+                        ("t", wintypes.DWORD), ("pp", wintypes.DWORD), ("pr", ctypes.c_long), ("f", wintypes.DWORD), ("name", ctypes.c_wchar * 260)]
+        k.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        snap = k.CreateToolhelp32Snapshot(2, 0)
+        pe, nf = PE(), 0
+        pe.sz = ctypes.sizeof(PE)
+        ok = k.Process32FirstW(ctypes.c_void_p(snap), ctypes.byref(pe))
+        while ok:
+            nf += pe.name.lower() == "ffmpeg.exe"
+            ok = k.Process32NextW(ctypes.c_void_p(snap), ctypes.byref(pe))
+        k.CloseHandle(ctypes.c_void_p(snap))
+        d["ffm"] = nf
     except Exception:
         pass
     try:
@@ -3579,6 +3613,25 @@ def desktop_dir():
     return os.path.join(os.path.expanduser("~"), "Desktop")
 
 
+def ico_path(here=None):
+    """바로가기·작업 표시줄에 쓸 아이콘 파일 — moonview.ico 와 같은 역할 아이콘 파일(mv_manager/mv_client)이 있으면 그 이름으로.
+    윈도우는 아이콘을 파일 이름으로 기억해 두어, moonview.ico 내용만 바꾸면 옛 파란 마크가 계속 보였다 (12-15 집 메인 PC)."""
+    here = here or HERE
+    ico = os.path.join(here, "moonview.ico")
+    try:
+        with open(ico, "rb") as f:
+            cur = f.read()
+        for n in ("mv_manager.ico", "mv_client.ico"):
+            p = os.path.join(here, n)
+            if os.path.exists(p):
+                with open(p, "rb") as f:
+                    if f.read() == cur:
+                        return p
+    except Exception:
+        pass
+    return ico
+
+
 def check_lnk():
     """바탕화면에 '문뷰 점검' 아이콘 — 한 번만 만든다 (지운 사람에게 다시 만들지 않게 설정에 표시)."""
     import subprocess
@@ -3586,7 +3639,7 @@ def check_lnk():
         if load_cfg().get("check_lnk") or is_system():
             return
         pyw = sys.executable.replace("python.exe", "pythonw.exe")
-        ico = os.path.join(HERE, "moonview.ico")
+        ico = ico_path()
         q = lambda s: s.replace("'", "''")
         ps = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut('%s'); $s.TargetPath = '%s'; "
               "$s.Arguments = '\"%s\" check'; $s.WorkingDirectory = '%s'; $s.Description = '문뷰 연결을 점검하고 고칩니다'; %s$s.Save()") % (
@@ -5525,7 +5578,7 @@ def run_view(cfg):
     root.title(APP_NAME)
     try:                                                   # 프로그램 마크 (바둑판·큰 창 모두)
         root._icons = [tk.PhotoImage(master=root, data=d) for d in ICON_PNG]
-        if APP_NAME != "MoonView":                         # Manager: 설치 때 넣은 무지개 아이콘
+        if os.path.exists(os.path.join(HERE, "moonview.ico")):   # 설치 때 넣은 역할 아이콘 (Manager 무지개 / Client 주황) — 예전엔 계정 설치 PC 만 써서 집 메인 PC 가 파란 옛 마크였다 (12-15)
             im = Image.open(os.path.join(HERE, "moonview.ico"))
             im.size = (256, 256)
             im = im.convert("RGBA")
@@ -5558,7 +5611,7 @@ def run_view(cfg):
             setv = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(PK), ctypes.POINTER(PV))(vt[6])
             here = os.path.dirname(os.path.abspath(__file__))
             pyw = sys.executable.replace("python.exe", "pythonw.exe")
-            ico = os.path.join(here, "moonview.ico")
+            ico = ico_path(here)
             try:                                                                  # 시작 메뉴 바로가기 (고정하면 이걸로)
                 start_link(os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs", APP_NAME + ".lnk"),
                            pyw, os.path.join(here, "moonview.py"), ico)
@@ -9294,6 +9347,9 @@ def run_view(cfg):
     def send_input(**ev):
         if os.environ.get("MOONVIEW_TEST_GHOST"):          # 안 보이는 점검 중엔 조작을 절대 안 보냄
             return
+        if ev.get("t") in ("d", "u", "r"):                 # [진단 12-15] 누르기·떼기 짝이 맞는지 — '안 눌렀는데 창을 끈다'
+            log("조작 %s" % {"d": "누름", "u": "뗌", "r": "들어갈 때 단추 풀기"}[ev["t"]], ev.get("b", ""), big.get("name", ""),
+                "버림(넘기는 중)" if ev["t"] == "d" and time.time() < vid.get("hold", 0.0) else "")
         if ev.get("t") in ("d", "w") and time.time() < vid.get("hold", 0.0):   # 넘기는 중 — 화면은 아직 앞 PC 라 누르기는 버림
             return
         s = st["sock"]
@@ -9422,6 +9478,8 @@ def run_view(cfg):
         big["lbl"].configure(cursor="")
         big.update(aid=a["id"], name=a["name"], pid=None, seen=0.0, got_big=False, last_th=first, ctl=ctl,
                    crop=False, txt=txt, last_im=None, drawn=None, req=0, vid_on=False, vid_retry=0.0)
+        if ctl:                                            # 들어갈 때 그 PC 마우스 단추가 눌린 채면 떼 준다 — 마우스만 움직여도 창을 끌었다 (12-15 사용자)
+            send_input(t="r")
         vid["hold"] = 0.0
         if vid["live"] and vid_ok(a) and gpu_ok():         # 넘길 때 흐린 작은 그림(480x270)을 늘려 보이지 않고, 선명한 새 화면이 올 때까지 보던 화면 그대로 (12-15 사용자)
             vid["hold"] = time.time() + 1.5
@@ -9435,6 +9493,14 @@ def run_view(cfg):
             big_show(first)
         want_size(now=True)
         big["lbl"].focus_force()
+
+    def wait_vid():
+        """큰 창을 보이기 전에 TCP 화면 첫 장을 기다려야 하나 (TCP 로 보는 PC · 그래픽카드로 그림 · 아직 첫 장 전)."""
+        if vid["live"] or not big["win"] or not gpu_ok():
+            return False
+        with lock:
+            a = next((x for x in st["agents"] if x["id"] == big.get("aid")), None)
+        return bool(a and vid_ok(a))
 
     def big_open(a):
         big["olog_t"] = time.time()
@@ -9467,12 +9533,21 @@ def run_view(cfg):
             except Exception:
                 pass
             paint(True)
-            try:
-                sp.attributes("-alpha", 0.0 if os.environ.get("MOONVIEW_TEST_GHOST") else 1.0)
-            except Exception:
-                pass
-            sp.lift()
-            big_unlayer(sp)
+
+            def show_sp(n=0):
+                if big["win"] is not sp:
+                    return
+                if wait_vid() and n < 30:                  # TCP 화면 첫 장까지 투명 (최대 1.5초)
+                    root.after(50, lambda: show_sp(n + 1))
+                    return
+                try:
+                    sp.attributes("-alpha", 0.0 if os.environ.get("MOONVIEW_TEST_GHOST") else 1.0)
+                except Exception:
+                    pass
+                sp.lift()
+                big_unlayer(sp)
+                olog("보임", "TCP" if vid["live"] else "사진")
+            show_sp()
             try:
                 MoonKeys.force_front(int(sp.wm_frame(), 16))
             except Exception:
@@ -9644,6 +9719,9 @@ def run_view(cfg):
                 if big.get("last_im") is None and n < 6:   # 그림이 아직 없으면 조금 더 (최대 0.3초)
                     root.after(50, lambda: reveal(n + 1))
                     return
+                if wait_vid() and n < 30:                  # TCP 화면 첫 장까지 (최대 1.5초) — 작은 사진이 다른 크기로 먼저 보였다가 바뀌어 '줄었다 펴지는' 느낌 (12-15 녹화)
+                    root.after(50, lambda: reveal(n + 1))
+                    return
                 if tgt:                                    # 화면 밖에서 다 갖췄으니 이제 제자리로 (아직 투명)
                     import ctypes
                     ctypes.windll.user32.SetWindowPos(int(win.wm_frame(), 16), 0, tgt[0], tgt[1], tgt[2], tgt[3], 0x0004 | 0x0010)
@@ -9651,6 +9729,7 @@ def run_view(cfg):
                     win.update()                           # 옮긴 자리에서 칸이 다시 그려지는 걸(검은 바탕) 투명할 때 끝내 둔다
                 paint(True)
                 win.attributes("-alpha", 0.0 if os.environ.get("MOONVIEW_TEST_GHOST") else 1.0)   # 점검 중엔 안 보이게
+                olog("보임", "TCP" if vid["live"] else "사진")
                 big_unlayer(win)
                 if tgt:
                     lbl.focus_force()

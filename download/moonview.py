@@ -78,7 +78,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.123"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.127"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -116,6 +116,9 @@ def file_version(code):
 ROLE = "?"
 
 
+LOG_FWD = []                     # 바둑판이 자기 기록을 중계로도 보낼 때 (회사 바둑판 상태를 집에서 보려고, 12-14)
+
+
 def log(*a):
     line = time.strftime("%m-%d %H:%M:%S ") + " ".join(str(x) for x in a)
     try:
@@ -123,6 +126,11 @@ def log(*a):
             f.write(line + "\n")
     except Exception:
         pass
+    for fwd in LOG_FWD:
+        try:
+            fwd(line)
+        except Exception:
+            pass
     try:
         if sys.stdout:
             print(line, flush=True)
@@ -709,7 +717,18 @@ class Hub:
                         except Exception:
                             pass
                 elif typ == T_DIAG:                        # 바둑판의 고화질 끊김 상태 — 기록만
-                    log("고화질 상태", addr[0], body.decode("utf-8", "replace")[:400])
+                    txt = body.decode("utf-8", "replace")
+                    if txt.startswith("기록\n"):              # 먼 바둑판의 기록 통째 → moonview_view_<주소>.log
+                        try:
+                            fp = os.path.join(HERE, "moonview_view_%s.log" % addr[0])
+                            if os.path.exists(fp) and os.path.getsize(fp) > 3_000_000:
+                                os.replace(fp, fp + ".old")
+                            with open(fp, "a", encoding="utf-8") as f:
+                                f.write(txt[3:].rstrip("\n") + "\n")
+                        except Exception as e:
+                            log("바둑판 기록 받기 실패", repr(e)[:120])
+                    else:
+                        log("고화질 상태", addr[0], txt[:400])
                 elif typ == T_FILE:                        # 파일 주고받기 → 그 PC 로 (돌려줄 바둑판 표시를 붙여)
                     try:
                         hdr, data = file_unpack(body)
@@ -3663,6 +3682,134 @@ def pair_one(moonlight, addr, user, pw, name):
 
 
 # ───────────────────────── 보는 쪽 ─────────────────────────
+def conn_code(cfg):
+    """다른 PC 설치에 넣는 연결 코드 — 설치 파일(Setup-Hub)과 같은 모양.
+    MV2-base64(주소|포트|암호|Tailscale 가입 키) / 키가 없거나 지났으면 MV1-base64(주소|포트|암호).
+    돌려주는 것: (코드, 키 만료 datetime 또는 None, 안내 글). 만들 수 없으면 (None, None, 까닭)."""
+    import datetime
+    ip, port, tok = str(cfg.get("hub") or ""), cfg.get("port"), str(cfg.get("token") or "")
+    if not ip.startswith("100.") or not port or not tok:
+        return None, None, "이 PC 에 연결 정보가 없습니다 — 메인 PC 설치 파일을 다시 실행하세요"
+    ak, exp, why = "", None, ""
+    try:
+        if cfg.get("ts_authkey"):                          # 메인 PC — 설치 때 만든 가입 키 (90일)
+            exp = datetime.datetime.fromisoformat(str(cfg.get("ts_authkey_exp") or "")[:19])
+            if exp > datetime.datetime.now() + datetime.timedelta(days=1):
+                ak = dpapi(base64.b64decode(cfg["ts_authkey"]), False).decode("utf-8")
+            else:
+                why = "Tailscale 가입 키가 %s 에 끝났습니다" % exp.strftime("%Y-%m-%d")
+                exp = None
+        elif cfg.get("ts_join"):                           # 다른 PC — 연결 코드로 받아 둔 가입 키
+            ak = dpapi(base64.b64decode(cfg["ts_join"]), False).decode("utf-8")
+    except Exception as e:
+        log("연결 코드: 가입 키 읽기 실패", repr(e)[:120])
+        ak, exp, why = "", None, "Tailscale 가입 키를 읽지 못했습니다"
+    if ak and ak.startswith("tskey-auth-"):
+        return "MV2-" + base64.b64encode(("%s|%s|%s|%s" % (ip, port, tok, ak)).encode("utf-8")).decode("ascii"), exp, ""
+    return "MV1-" + base64.b64encode(("%s|%s|%s" % (ip, port, tok)).encode("utf-8")).decode("ascii"), None, why
+
+
+def pc_spec():
+    """이 PC 사양 한 줄 — CPU·코어·램·그래픽카드·화면 (회사 바둑판이 왜 버벅이는지 집에서 보려고)."""
+    import ctypes, winreg
+    out = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+            out.append("CPU " + winreg.QueryValueEx(k, "ProcessorNameString")[0].strip())
+    except Exception:
+        pass
+    out.append("코어 %d" % (os.cpu_count() or 0))
+    try:
+        class MS(ctypes.Structure):
+            _fields_ = [("l", ctypes.c_ulong), ("load", ctypes.c_ulong), ("tot", ctypes.c_ulonglong), ("avail", ctypes.c_ulonglong),
+                        ("a", ctypes.c_ulonglong), ("b", ctypes.c_ulonglong), ("c", ctypes.c_ulonglong), ("d", ctypes.c_ulonglong),
+                        ("e", ctypes.c_ulonglong)]
+        m = MS(); m.l = ctypes.sizeof(MS)
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+        out.append("램 %.0fGB(남음 %.1f)" % (m.tot / 2**30, m.avail / 2**30))
+    except Exception:
+        pass
+    gpus = []
+    try:
+        base = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as k:
+            for i in range(20):
+                try:
+                    sub = winreg.EnumKey(k, i)
+                except OSError:
+                    break
+                try:
+                    with winreg.OpenKey(k, sub) as s:
+                        gpus.append(winreg.QueryValueEx(s, "DriverDesc")[0])
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    if gpus:
+        out.append("그래픽 " + " / ".join(dict.fromkeys(gpus)))
+    try:
+        u = ctypes.windll.user32
+        out.append("화면 %dx%d 모니터 %d개" % (u.GetSystemMetrics(78), u.GetSystemMetrics(79), u.GetSystemMetrics(80)))
+    except Exception:
+        pass
+    return " · ".join(out)
+
+
+def view_log_fwd(cfg, st, slock):
+    """바둑판이 중계와 다른 PC 에 있으면(회사 등) 자기 기록을 5초마다 중계로 보낸다 — 집 중계의 moonview_view_<주소>.log.
+    30초마다 CPU 사용률(전체·바둑판)도 한 줄. 중계와 같은 PC(집)면 아무것도 안 한다."""
+    import collections, ctypes
+    try:
+        if cfg["hub"] in ("127.0.0.1", "localhost", "") or cfg["hub"] == tailscale_ip():
+            return
+    except Exception:
+        pass
+    q = collections.deque(maxlen=400)
+    LOG_FWD.append(q.append)
+    k = ctypes.windll.kernel32
+    FT = ctypes.c_ulonglong
+    def sys_t():
+        i, kk, uu = FT(), FT(), FT()
+        k.GetSystemTimes(ctypes.byref(i), ctypes.byref(kk), ctypes.byref(uu))
+        return i.value, kk.value + uu.value
+    def me_t():
+        a, b_, kk, uu = FT(), FT(), FT(), FT()
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.GetProcessTimes(ctypes.c_void_p(k.GetCurrentProcess()), ctypes.byref(a), ctypes.byref(b_), ctypes.byref(kk), ctypes.byref(uu))
+        return kk.value + uu.value
+    sent_spec, last, prev = None, 0.0, None
+    while True:
+        time.sleep(5)
+        s = st["sock"]
+        if not s:
+            continue
+        now = time.time()
+        if sent_spec is not s:                             # 붙을 때마다 사양 한 줄
+            sent_spec = s
+            log("바둑판 PC 사양", pc_spec())
+        if now - last >= 30:
+            last = now
+            cur = (sys_t(), me_t(), time.perf_counter())
+            if prev:
+                (i0, t0), m0, w0 = prev
+                (i1, t1), m1, w1 = cur
+                tot = max(1, t1 - t0)
+                th, pa, gap = st.pop("n_th", 0), st.pop("n_paste", 0), st.pop("tk_gap", 0.0)
+                log("CPU 30초: 전체 %.0f%% · 바둑판 %.0f%% (코어 %d개 기준) · 작은 그림 받음 %.1f장/초 · 붙임 %.1f장/초 · 바둑판 가장 긴 멈춤 %.2f초" % (
+                    100 * (1 - (i1 - i0) / tot), 100 * (m1 - m0) / tot, os.cpu_count() or 0, th / (w1 - w0), pa / (w1 - w0), gap))
+            prev = cur
+        if not q:
+            continue
+        lines = []
+        while q and sum(len(x) for x in lines) < 12000:
+            lines.append(q.popleft())
+        try:
+            with slock:
+                send_msg(s, T_DIAG, ("기록\n" + "\n".join(lines)).encode("utf-8"))
+        except Exception:
+            pass
+
+
 def run_view(cfg):
     import tkinter as tk
     from PIL import Image, ImageTk
@@ -3723,6 +3870,7 @@ def run_view(cfg):
                             if typ == T_THUMB:
                                 st["thumbs"][aid] = body[2 + n:]
                                 st["dirty"].add(aid)
+                                st["n_th"] = st.get("n_th", 0) + 1   # 30초 통계 (view_log_fwd)
                             else:
                                 st["big"] = (aid, body[2 + n:])
             except Exception as e:
@@ -3942,7 +4090,7 @@ def run_view(cfg):
                 btns[k].configure(bg="#7a7a7a" if k == name else "#fff", fg="#fff" if k == name else "#000")
             pages[name].pack(fill="both", expand=True)
 
-        for k, t in (("hot", "단축키"), ("layout", "PC 배치"), ("mon", "모니터링 화면")):
+        for k, t in (("hot", "단축키"), ("layout", "PC 배치"), ("mon", "모니터링 화면"), ("code", "연결 코드")):
             btns[k] = tk.Button(left, text=t, font=FB, width=13, height=2, relief="flat", bg="#fff",
                                 command=lambda k=k: show(k))
             btns[k].pack(pady=3)
@@ -4076,6 +4224,61 @@ def run_view(cfg):
         tk.Label(g5, text="※ TCP 화면은 조각이 빠지지 않아 멈춤·흐림이 없습니다. 높일수록 선명하고, 회선이 모자라면 조금 늦어집니다.\n"
                           "※ 바꾼 화질은 PC 화면을 다음에 열 때부터 적용됩니다.",
                  bg="#fff", fg="#1f4fd8", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(8, 0))
+
+        # ── 연결 코드 (12-14 사용자: 설치 뒤 바탕화면 파일을 잃으면 다시 볼 곳이 없었다) ──
+        pg = pages["code"]
+        tk.Label(pg, text="연결 코드", bg="#fff", font=("맑은 고딕", 20)).pack(anchor="w")
+        tk.Frame(pg, bg="#000", height=2).pack(fill="x", pady=(4, 14))
+        code, exp, why = conn_code(cfg)
+        tk.Label(pg, text="다른 PC 에 문뷰를 설치할 때 이 코드를 붙여넣습니다.", bg="#fff", font=F).pack(anchor="w")
+        tk.Label(pg, text="이 코드는 내 PC 들의 열쇠입니다 — 남에게 보내거나 공개된 곳에 올리지 마세요.",
+                 bg="#fff", fg="#b91c1c", font=F).pack(anchor="w", pady=(2, 12))
+        if not code:
+            tk.Label(pg, text=why, bg="#fff", fg="#b91c1c", font=FB).pack(anchor="w")
+        else:
+            cv = tk.StringVar(value="●" * 40)
+            ent = tk.Entry(pg, textvariable=cv, font=("Consolas", 11), width=62, state="readonly", relief="solid", bd=1)
+            ent.pack(anchor="w", fill="x", ipady=6)
+            row = tk.Frame(pg, bg="#fff")
+            row.pack(anchor="w", pady=(10, 0))
+            msg_ = tk.Label(pg, text="", bg="#fff", fg="#15803d", font=F)
+
+            def c_show():
+                cv.set(code if cv.get() != code else "●" * 40)
+                b_show.configure(text="숨기기" if cv.get() == code else "보기")
+
+            def c_copy():
+                d.clipboard_clear()
+                d.clipboard_append(code)
+                msg_.configure(text="복사했습니다 — 다른 PC 설치 창에 붙여넣으세요 (Ctrl+V 또는 마우스 오른쪽 클릭)")
+
+            def c_save():
+                try:
+                    import ctypes
+                    from ctypes import wintypes
+                    buf = ctypes.create_unicode_buffer(260)
+                    ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf)   # 바탕화면 (OneDrive 로 옮겨졌어도)
+                    fp = os.path.join(buf.value or os.path.expanduser("~\\Desktop"), "문뷰_연결코드.txt")
+                    with open(fp, "w", encoding="utf-8-sig", newline="\r\n") as f:
+                        f.write("다른 PC 에 문뷰를 설치할 때 아래 연결 코드를 넣으세요.\n"
+                                "이 코드는 내 PC 들의 열쇠입니다 — 남에게 보내거나 공개된 곳에 올리지 마세요.\n\n%s\n" % code)
+                    msg_.configure(text="바탕화면에 '문뷰_연결코드.txt' 를 만들었습니다")
+                except Exception as e:
+                    msg_.configure(text="저장 실패: %s" % e, fg="#b91c1c")
+
+            b_show = tk.Button(row, text="보기", font=F, width=9, command=c_show)
+            b_show.pack(side="left", padx=(0, 6))
+            tk.Button(row, text="복사", font=FB, width=9, command=c_copy).pack(side="left", padx=6)
+            tk.Button(row, text="바탕화면에 저장", font=F, width=14, command=c_save).pack(side="left", padx=6)
+            msg_.pack(anchor="w", pady=(8, 0))
+            if exp:
+                note = "이 코드로 설치하면 다른 PC 는 Tailscale 로그인 없이 자동으로 붙습니다 (가입 키 %s 까지)." % exp.strftime("%Y-%m-%d")
+            elif code.startswith("MV2-"):
+                note = "이 코드로 설치하면 다른 PC 는 Tailscale 로그인 없이 자동으로 붙습니다."
+            else:
+                note = ((why + " — ") if why else "") + "이 코드로 설치하는 PC 는 Tailscale 로그인을 직접 해야 합니다.\n" \
+                       "자동으로 붙게 하려면 메인 PC 에서 메인 PC 설치 파일을 다시 실행해 Tailscale 키를 넣으세요."
+            tk.Label(pg, text=note, bg="#fff", fg="#555", font=F, justify="left", wraplength=620).pack(anchor="w", pady=(14, 0))
 
         # ── 모니터링 화면 ──
         pg = pages["mon"]
@@ -4327,6 +4530,7 @@ def run_view(cfg):
     menubar = tk.Menu(root)
     m_opt = tk.Menu(menubar, tearoff=0)
     m_opt.add_command(label="환경 설정 (단축키)…", command=lambda: settings_dialog("hot"))
+    m_opt.add_command(label="연결 코드 보기…", command=lambda: settings_dialog("code"))
     m_opt.add_command(label="PC 배치 설정…", command=lambda: settings_dialog("layout"))
     m_opt.add_command(label="모니터링 화면 설정…", command=lambda: settings_dialog("mon"))
     menubar.add_cascade(label="옵션", menu=m_opt)
@@ -7014,6 +7218,12 @@ def run_view(cfg):
                 if typ == T_VINFO:
                     inf = json.loads(body.decode("utf-8"))
                     if "stat" in inf:                      # 게임 PC 쪽 5초 속도 — 보는 중이면 가장 느렸던 것을 남긴다
+                        if sm is not None:                 # 보는 동안 5초마다 받은 장·바이트도 같이 (버벅임이 게임 PC 탓인지 길 탓인지 가르려고, 12-14 회사)
+                            pk5, b5 = sm["pk"] - sm.get("pk5", 0), sm["b"] - sm.get("b5", 0)
+                            sm["pk5"], sm["b5"] = sm["pk"], sm["b"]
+                            log("게임 PC 5초", inf["stat"], "· 여기 받은 장 %d (%.0f장/초) · %.1fMb/s · 가장 긴 멈춤 %.2f초" % (
+                                pk5, pk5 / 5, b5 * 8 / 5 / 1e6, sm.get("gap5", 0.0)))
+                            sm["gap5"] = 0.0
                         if sm is not None and inf["stat"].get("속도", 60) >= 30:
                             sm["src"] = inf["stat"]
                             if inf["stat"].get("찍기장", 99) < sm.get("src_min", {}).get("찍기장", 99):
@@ -7030,6 +7240,7 @@ def run_view(cfg):
                     if sm["lt"]:
                         gp = now - sm["lt"]
                         sm["gap"] = max(sm["gap"], gp)
+                        sm["gap5"] = max(sm.get("gap5", 0.0), gp)
                         sm["g200"] += gp > 0.2
                     sm["lt"] = now
                     sm["pk"] += 1
@@ -7754,6 +7965,10 @@ def run_view(cfg):
     threading.Thread(target=thumb_work, daemon=True).start()
 
     def tick():
+        t_ = time.time()                                   # 30초 통계: 붙이기 반복이 막힌 가장 긴 틈 (view_log_fwd)
+        if st.get("tk_t"):
+            st["tk_gap"] = max(st.get("tk_gap", 0.0), t_ - st["tk_t"])
+        st["tk_t"] = t_
         w, h = grid.winfo_width(), grid.winfo_height()
         if (w, h) != (size[0], size[1]):
             size[0], size[1], size[2] = w, h, time.time()
@@ -7780,6 +7995,7 @@ def run_view(cfg):
             try:
                 c["photo"] = ImageTk.PhotoImage(im)
                 c["lbl"].configure(image=c["photo"])
+                st["n_paste"] = st.get("n_paste", 0) + 1
             except Exception:
                 pass
         if view["tab"] == "list" and time.time() - view["lst_t"] > 2:
@@ -7805,6 +8021,7 @@ def run_view(cfg):
         root.after(100, tick)                              # 작은 그림이 1초 4장까지 오니 0.1초마다 붙인다
 
     threading.Thread(target=net, daemon=True).start()
+    threading.Thread(target=view_log_fwd, args=(cfg, st, slock), daemon=True).start()
     threading.Thread(target=lambda: (av_quick(), gpu_ok()), daemon=True).start()   # 처음 열 때 불러오느라 0.13초 멈추지 않게 미리
     show_tab("grid")
     root.after(200, tick)

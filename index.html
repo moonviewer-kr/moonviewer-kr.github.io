@@ -224,12 +224,12 @@ dialog::backdrop{background:rgba(5,9,20,.65)}
     <div>
       <span class="tag">베타 버전</span>
       <h1>여러 대의 PC를<br>한 화면에서, 끊김 없이</h1>
-      <p class="lead">문뷰(Moon Viewer)는 집·작업장·사무실에 흩어진 PC 수십 대를 바둑판처럼 한눈에 보고, 누르면 바로 1:1 고화질로 조작하는 원격 관리 프로그램입니다. 공유기가 달라도, PC가 로그인 화면에 있어도 연결됩니다.</p>
+      <p class="lead">문뷰(Moon Viewer)는 집·작업장·사무실에 흩어진 PC 수십 대를 바둑판처럼 한눈에 보고, 누르면 바로 1:1 고화질로 조작하는 원격 관리 프로그램입니다. 공유기가 달라도, PC가 로그인 화면에 있어도 연결됩니다. 가입과 연결은 서울 데이터센터의 <b>문뷰 전용 서버</b>가 맡아, 설치하고 로그인만 하면 됩니다.</p>
       <div class="cta">
         <a class="btn main" href="#download">베타 다운로드</a>
         <a class="btn ghost" href="#how">어떻게 연결되나요</a>
       </div>
-      <p class="note">Windows 10·11 · NVIDIA·AMD 그래픽카드 지원</p>
+      <p class="note">Windows 10·11 · NVIDIA·AMD 그래픽카드 지원 · 공식 주소 moonviewer.kr</p>
     </div>
     <figure class="board" style="margin:0" aria-label="문뷰 바둑판 화면 예시: PC 20대가 5칸 4줄로 보이고, 그중 한 대가 1:1 창으로 크게 열려 있다">
       <div class="bar"><i></i><i></i><i></i><b>Moon Viewer 바둑판</b><span>20대 연결 · 1대 보는 중</span></div>
@@ -245,7 +245,7 @@ dialog::backdrop{background:rgba(5,9,20,.65)}
 
 <div class="facts">
   <div><b>1초 60장</b><span>1:1 창 최대 화면 속도</span></div>
-  <div><b>한 번에 업데이트</b><span>새 버전을 모든 PC에 한꺼번에</span></div>
+  <div><b>서울 전용 서버</b><span>문뷰가 직접 운영하는 계정 서버</span></div>
   <div><b>포트 개방 없음</b><span>공유기 설정 없이 사설망으로 연결</span></div>
   <div><b>로그인 화면</b><span>재부팅 뒤에도 바로 접속</span></div>
 </div>
@@ -259,15 +259,15 @@ dialog::backdrop{background:rgba(5,9,20,.65)}
 
 <section class="band alt" id="how">
   <div class="wrap">
-    <div class="head"><h2>Manager와 Client, 로그인 한 번</h2><p class="lead">보는 PC에는 Manager, 조종받는 PC에는 Client. 같은 아이디로 로그인하면 바로 이어집니다.</p></div>
+    <div class="head"><h2>문뷰 전용 서버가 내 PC들을 이어 줍니다</h2><p class="lead">보는 PC에는 Manager, 조종받는 PC에는 Client. 같은 아이디로 로그인하면 서울의 문뷰 서버가 내 PC들끼리만 통하는 사설망을 만들어 줍니다.</p></div>
     <div class="flow">
       <div class="node"><div class="ic"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="9" height="7" rx="1.5"/><rect x="13" y="4" width="9" height="7" rx="1.5"/><rect x="2" y="13" width="9" height="7" rx="1.5"/><rect x="13" y="13" width="9" height="7" rx="1.5"/></svg></div><h3>Client · 조종받는 PC</h3><p>로그인할 때 번호와 이름을 정하면 바둑판 그 자리에 뜹니다. 한 번 로그인하면 켤 때마다 저절로 붙습니다.</p></div>
       <div class="arrow" aria-hidden="true">→</div>
-      <div class="node mid"><div class="ic"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/></svg></div><h3>서버 PC</h3><p>내 계정에서 처음 바둑판에 띄운 PC가 알아서 맡습니다. 늘 켜 두는 PC에 먼저 설치하세요.</p></div>
+      <div class="node mid"><div class="ic"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/></svg></div><h3>문뷰 서버 · 서울</h3><p>login.moonviewer.kr. 로그인을 확인하고 내 계정의 PC들을 하나의 사설망으로 묶습니다. 늘 켜져 있어 어디서든 로그인됩니다.</p></div>
       <div class="arrow" aria-hidden="true">→</div>
       <div class="node"><div class="ic"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="13" rx="2"/><path d="M8 21h8M12 16v5"/></svg></div><h3>Manager · 메인 PC</h3><p>바둑판을 보고 조종합니다. 자동 로그인을 켜 두면 바로 열리고, 메인 PC도 바둑판에 함께 띄울 수 있습니다.</p></div>
     </div>
-    <p class="net"><b>내 계정의 PC끼리만</b> 연결됩니다. 계정마다 사설망이 따로 나뉘어 다른 사람의 PC와 섞이지 않고, 공유기 포트를 열 필요도 없습니다.</p>
+    <p class="net"><b>화면은 문뷰 서버를 거치지 않습니다.</b> 영상과 키보드·마우스 조작은 내 PC끼리 암호화된 길로 직접 오가고, 서버는 로그인과 연결 안내만 맡습니다. 계정마다 사설망이 따로 나뉘어 다른 사람의 PC와 섞이지 않고, 공유기 포트를 열 필요도 없습니다.</p>
   </div>
 </section>
 
@@ -293,7 +293,7 @@ dialog::backdrop{background:rgba(5,9,20,.65)}
     </div>
     <div class="dcards two" id="dcards"></div>
     <div class="dinfo">
-      <p>설치는 진행 막대 창 하나로 끝납니다. 필요한 구성 요소는 알아서 받습니다(인터넷 필요). Windows 10·11 64비트. 내 계정에서 처음 바둑판에 띄운 PC가 서버 PC가 되니, 늘 켜 두는 PC에 먼저 설치하세요.</p>
+      <p>설치는 진행 막대 창 하나로 끝납니다. 필요한 구성 요소는 알아서 받습니다(인터넷 필요). Windows 10·11 64비트. 내 계정에서 처음 바둑판에 띄운 PC가 바둑판 화면을 모아 주는 <b>중심 PC</b>가 되니, 늘 켜 두는 PC에 먼저 설치하세요. 설치 파일은 공식 주소 <b>moonviewer.kr</b>에서만 받으세요.</p>
       <p>서명 없는 베타라 'Windows의 PC 보호' 창이 뜨면 [추가 정보] → [실행]을 누르세요. 설치가 멈추면 같은 파일을 다시 실행하면 이어서 됩니다.</p>
     </div>
     <ol class="steps row4">
@@ -327,7 +327,7 @@ dialog::backdrop{background:rgba(5,9,20,.65)}
 <footer>
   <div class="wrap">
     <span>© 2026 Moon Viewer 문뷰 · 베타</span>
-    <span>Tailscale은 Tailscale Inc.의 상표입니다.</span>
+    <span>Tailscale은 Tailscale Inc.의, AWS는 Amazon.com, Inc.의 상표입니다.</span>
   </div>
 </footer>
 
@@ -424,10 +424,14 @@ dialog::backdrop{background:rgba(5,9,20,.65)}
 
   const faq = [
     ["정말 무료인가요?", "베타 기간에는 무료입니다. 정식 출시 때 요금이 정해지면 미리 알려 드립니다."],
-        ["공유기 포트를 열어야 하나요?", "아니요. 내 계정의 사설망으로 연결되어 포트를 열거나 따로 설정할 것이 없습니다."],
-    ["꼭 가입해야 하나요?", "네. 내 PC들을 묶으려면 프로그램에서 아이디와 비밀번호만 정하면 됩니다(이메일 필요 없음). 비밀번호는 암호화되어 운영자도 볼 수 없습니다. 이 사이트의 회원가입은 소식을 받기 위한 선택 사항입니다."],
-    ["보안은 괜찮나요?", "같은 문뷰 계정의 PC끼리만 서로 보입니다. 계정마다 사설망이 따로 나뉘고, 바둑판 연결에는 서버 PC가 만든 암호가 따로 필요합니다. 내려받은 설치 파일에는 아무 열쇠도 들어 있지 않습니다."],
+    ["문뷰 서버는 어디에 있나요?", "서울 데이터센터(아마존 웹서비스, AWS)에 있는 문뷰 전용 서버입니다. 주소는 login.moonviewer.kr이고, 가입·로그인과 내 PC들의 사설망 연결을 맡습니다. 국내에 있어 로그인과 연결 준비가 빠릅니다."],
+    ["내 화면이 서버에 저장되나요?", "아니요. 화면과 키보드·마우스 조작은 문뷰 서버를 거치지 않고 내 PC끼리 암호화된 길로 직접 오갑니다. 서버에는 아이디, 암호화된 비밀번호, PC 번호·이름 같은 연결 정보만 있습니다. 공유기 환경 때문에 직접 연결이 막히는 드문 경우에도 암호화된 그대로 중계만 거칩니다."],
+    ["보안은 괜찮나요?", "사이트와 서버 접속은 모두 https(자물쇠)로, PC끼리는 암호화된 사설망으로 연결됩니다. 같은 문뷰 계정의 PC끼리만 서로 보이고, 바둑판 연결에는 계정마다 따로 만든 암호가 한 번 더 필요합니다. 내려받은 설치 파일에는 아무 열쇠도 들어 있지 않습니다."],
     ["다른 사람 PC와 섞이지 않나요?", "섞이지 않습니다. 계정마다 사설망이 따로 나뉘어, 내 바둑판에는 내 PC만 보입니다."],
+    ["서버가 멈추면 어떻게 되나요?", "이미 연결된 PC끼리는 그대로 이어집니다. 서버가 멈춘 동안에는 새 가입·로그인과 새 PC 추가만 잠시 안 됩니다."],
+    ["꼭 가입해야 하나요?", "네. 내 PC들을 묶으려면 프로그램에서 아이디와 비밀번호만 정하면 됩니다(이메일 필요 없음). 비밀번호는 되돌릴 수 없게 암호화되어 운영자도 볼 수 없습니다. 이 사이트의 회원가입은 소식을 받기 위한 선택 사항입니다."],
+    ["공유기 포트를 열어야 하나요?", "아니요. 내 계정의 사설망으로 연결되어 포트를 열거나 따로 설정할 것이 없습니다."],
+    ["진짜 문뷰 사이트인지 어떻게 아나요?", "공식 주소는 moonviewer.kr 하나입니다. 주소창에 자물쇠와 moonviewer.kr이 보이는지 확인하고, 설치 파일은 이 사이트에서만 받으세요. 다른 곳에서 받은 문뷰 파일은 실행하지 마세요."],
     ["백신이나 Windows가 경고해요.", "베타 설치 파일에는 아직 회사 서명이 없어 'Windows의 PC 보호' 창이 뜰 수 있습니다. 이 페이지에서 받은 파일이 맞으면 [추가 정보] → [실행]을 누르세요. 원격 조작 프로그램이라 일부 백신도 확인을 요청할 수 있습니다."],
     ["ZIP과 EXE는 뭐가 다른가요?", "내용은 같습니다. ZIP 안에 같은 설치 파일이 들어 있습니다. 회사 PC처럼 EXE를 바로 받는 것이 막혀 있으면 ZIP으로 받으세요."],
     ["화면이 끊겨요.", "보고 있는 PC의 CPU나 그래픽 메모리가 꽉 찬 경우가 대부분입니다. 1:1 창의 부하 표시를 보고 알려 주시면 원인을 함께 찾겠습니다."]

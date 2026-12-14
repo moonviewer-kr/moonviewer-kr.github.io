@@ -80,7 +80,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.144"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.146"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -1213,6 +1213,37 @@ def ff_brief(f):
 
 HWP = {}
 LOWV = {"t": 0.0, "v": False}
+FULLV = {"t": 0.0, "v": False}
+
+
+def vram_full():
+    """그래픽 메모리가 92% 넘게 찼고 CPU 는 여유(80% 미만)인 PC — 1:1 화면을 그래픽카드 압축기 대신 CPU 로 압축한다.
+    12-14 no17: 8GB 중 7.6GB 찬 채 절전을 풀자 게임 화면이 1초 5~26번만 바뀜 (12-13 no9 실측: CPU 압축이 더 부드러웠다). 1분마다 다시 본다."""
+    if time.time() - FULLV["t"] < 60:
+        return FULLV["v"]
+    FULLV["t"] = time.time()
+    try:
+        import ctypes
+        tot = hw_names(HWP).get("g_tot") or 0
+        used = (gpu_mem() or {}).get("ded", 0) / 1024
+        k = ctypes.windll.kernel32
+        FT = ctypes.c_ulonglong
+
+        def st_():
+            i, kk, uu = FT(), FT(), FT()
+            k.GetSystemTimes(ctypes.byref(i), ctypes.byref(kk), ctypes.byref(uu))
+            return i.value, kk.value + uu.value
+        a = st_()
+        time.sleep(0.25)
+        b = st_()
+        cpu = 100 * (1 - (b[0] - a[0]) / max(1, b[1] - a[1]))
+        v = bool(tot) and used >= tot * 0.92 and cpu < 80
+        if v != FULLV["v"]:
+            log("그래픽 메모리 %.1f/%dGB · CPU %.0f%% →" % (used, tot, cpu), "1:1 화면 CPU 압축" if v else "그래픽카드 압축")
+        FULLV["v"] = v
+    except Exception:
+        FULLV["v"] = False
+    return FULLV["v"]
 
 
 def low_vram():
@@ -1706,7 +1737,7 @@ def vid_send(cfg, req):
             VID_DDA[0] -= 1
 
         def pyx_now():
-            return way == "pyx" or (way == "auto" and time.time() < PYX_UNTIL[0])
+            return way == "pyx" or (way == "auto" and (time.time() < PYX_UNTIL[0] or vram_full()))
 
         def ff_can():
             return way == "auto" and not pyx_now() and ff_path() and any(time.time() - FF["bad"].get(ff_key(e), 0) >= 300 and ff_key(e) not in ff_never() for e in FF_OPTS)
@@ -8720,6 +8751,7 @@ def run_view(cfg):
         disp = ((W - dw) // 2, (H - dh) // 2, dw, dh)
         if gpu_ok():                                       # 그래픽카드로 — CPU 로 줄이지 않고 화면 갱신에 맞춰 그린다 (리모트티와 같은 길)
             gpu["job"] = (fr, disp, big["hwnd"], W, H)
+            gpu["jt"] = time.perf_counter()
             if not gpu["th"]:
                 gpu["th"] = threading.Thread(target=gpu_run, daemon=True)
                 gpu["th"].start()
@@ -8833,6 +8865,7 @@ def run_view(cfg):
                 if not job or job[2] != par or not u.IsWindow(par):   # 닫히는 중인 창의 장은 버린다
                     continue
                 fr, disp, hw, W, H = job
+                g["jt"] = gpu.get("jt", time.perf_counter())
                 if not g["ch"]:
                     u.SetWindowLongW(hw, -16, u.GetWindowLongW(hw, -16) | 0x02000000)   # 큰 창이 그리기 창 위에 덧칠하지 않게 (CLIPCHILDREN)
                     g["ch"] = u.CreateWindowExW(0x4 | 0x20, "MoonViewGpu", None, 0x40000000 | 0x08000000 | 0x04000000,   # 자식 · 꺼 둠 · 형제 자르기
@@ -8870,10 +8903,15 @@ def run_view(cfg):
                 if live and not g["vis"]:
                     u.ShowWindow(g["ch"], 4)               # SHOWNOACTIVATE
                     g["vis"] = True
+                tp = time.perf_counter()
                 sdl2.SDL_RenderPresent(g["ren"])
                 t = time.perf_counter()                    # 10초마다 실제로 화면에 낸 장 수 · 가장 긴 틈 (부드러움 확인용)
                 if g.get("lt"):
                     g["gap"] = max(g.get("gap", 0.0), t - g["lt"])
+                    if t - g["lt"] > 0.1 and t - g.get("slog", 0.0) > 0.5:   # 0.1초 넘는 틈 — 화면에 내기(그래픽카드)가 늦었나, 그릴 장이 늦게 왔나
+                        g["slog"] = t
+                        log("그리기 멈춤: 틈 %.0fms · 화면에 내기 %.0fms · 장 받고 그리기까지 %.0fms" % (
+                            (t - g["lt"]) * 1000, (t - tp) * 1000, (t - g.get("jt", t)) * 1000))
                 g["lt"], g["n"] = t, g.get("n", 0) + 1
                 if t - g.setdefault("t0", t) >= 10:
                     log("그래픽카드 그리기 10초: %.1f장/초 · 가장 긴 틈 %.0fms" % (g["n"] / (t - g["t0"]), g.get("gap", 0) * 1000))
@@ -8987,7 +9025,7 @@ def run_view(cfg):
                     aip = next((x.get("addr") for x in st["agents"] if x["id"] == aid), "") or ""
                 if aip.startswith("100."):
                     try:
-                        vr = VURecv(aip, secrets.token_bytes(8), lambda fb: iq.put((T_VID, fb)))
+                        vr = VURecv(aip, secrets.token_bytes(8), lambda fb: iq.put((T_VID, fb, time.perf_counter())))
                         send_msg(s, T_VID, json.dumps({"fps": r0, "udp": {"ip": vr.ip, "port": vr.port,
                                                                           "tok": vr.tok.hex()}}).encode("utf-8"))
                         stm["vr"] = vr
@@ -9021,7 +9059,7 @@ def run_view(cfg):
                                 vr.start_at(inf_["udp_on"])   # 이 앞 TCP 장들은 이미 줄에 들어갔다 — 순서가 안 섞인다
                                 log("UDP 화면 켜짐", aid)
                             continue
-                        iq.put((typ_, body_))
+                        iq.put((typ_, body_, time.perf_counter()))
                 except Exception as e:
                     iq.put(("err", e))
             threading.Thread(target=rd, daemon=True).start()
@@ -9032,7 +9070,7 @@ def run_view(cfg):
                     raise TimeoutError("35초 동안 아무것도 안 옴")
                 if it[0] == "err":
                     raise it[1]
-                typ, body = it
+                typ, body, ta = it                         # ta = 받은 일꾼이 줄에 넣은 때 (멈춤이 길 탓인지 여기 탓인지 가르려고, 12-14)
                 now = time.time()
                 bad = False
                 if vr and vr.next is not None and not stm.get("udp_off") and now - stm.get("lt5", 0) >= 5:   # 5초에 장을 3번 넘게 버리면 이 길은 UDP 가 더 나쁨
@@ -9082,10 +9120,22 @@ def run_view(cfg):
                         sm["gap5"] = max(sm.get("gap5", 0.0), gp)
                         sm["g200"] += gp > 0.2
                     sm["lt"] = now
+                    tq = time.perf_counter()               # 0.1초 넘게 멈추면 한 줄: 도착 간격(길·게임 PC) / 줄에서 기다림·풀기(이 PC)
+                    if sm.get("alt"):
+                        ag, dg = ta - sm["alt"], tq - sm["dqt"]
+                        if (ag > 0.1 or dg > 0.1) and tq - sm.get("slog", 0.0) > 0.5:
+                            sm["slog"] = tq
+                            log("1:1 멈춤: 도착 간격 %.0fms · 꺼낸 간격 %.0fms · 줄에서 기다림 %.0fms · 앞 장 풀기 %.0fms · 줄 %d개 · %s" % (
+                                ag * 1000, dg * 1000, (tq - ta) * 1000, sm.get("dec", 0.0) * 1000, iq.qsize(),
+                                "UDP" if vr and vr.next is not None and not stm.get("udp_off") else "TCP"))
+                    sm["alt"], sm["dqt"] = ta, tq
                     sm["pk"] += 1
                     sm["b"] += len(body)
                     vid["bytes"] += len(body)
+                t_dec = time.perf_counter()
                 frames = ctx.decode(av.Packet(body))
+                if sm is not None:
+                    sm["dec"] = time.perf_counter() - t_dec
                 if not frames:
                     continue
                 stm["last"] = frames[-1]

@@ -72,13 +72,14 @@ T_MOONV = 15                # 바둑판 → 중계 → 수신: "이 PC 를 고�
 T_FILE = 13                 # 파일 주고받기 (⇆): 바둑판 ↔ 중계 ↔ 수신 — 머리(JSON) + 내용, 한 번에 FILE_CHUNK 씩 주고받기
 FILE_CHUNK = 512 * 1024
 T_VID = 16                  # TCP 화면 (리모트티 방식): 중계 → 수신 "보내기 시작"(JSON) / 수신 → 중계 → 바둑판 H.264 한 장씩
+T_RENAME = 18                # 바둑판 → 중계: PC 번호·이름 바꾸기 {"set":[{id,no,name}], "reset":[id]} — 중계가 기억한다 (12-14)
 T_VINFO = 17                # 수신 → 바둑판: TCP 화면 압축기 이름·크기 (JSON)
 VID_MIN = "20261210.59"     # 이 버전부터 수신 PC 가 TCP 화면을 보낼 수 있다
 FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받을 수 있다
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.129"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.130"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -236,6 +237,7 @@ class Hub:
         self.cfg, self.lock, self.agents, self.viewers = cfg, threading.Lock(), {}, []
         self.stats = {}                                    # 수신 PC 별 CPU·램 등 ([메인 리스트])
         self.mon = {"ms": int(cfg.get("mon_ms") or 0), "q": int(cfg.get("mon_q") or 0)}
+        self.ren = {str(k): v for k, v in (cfg.get("rename") or {}).items() if isinstance(v, dict)}   # 바둑판에서 바꾼 번호·이름 (PC id → {no, name})
         self.vpend, self.vids = {}, {}
         self.vaddrs = set()                                # 붙었던 바둑판 주소 (Tailscale 만료 끄기 대상)
         self.fflock, self.ffsem = threading.Lock(), threading.Semaphore(3)   # ffmpeg 나눠 주기 — 한 번에 3대까지                     # TCP 화면: 수신 PC 가 붙기를 기다리는 바둑판 / PC 별 보는 수
@@ -290,10 +292,46 @@ class Hub:
             except Exception:
                 pass
 
+    def apply_ren(self, aid, a):
+        """바둑판에서 바꾼 번호·이름을 덮어쓴다 (없으면 그 PC 가 정한 그대로). self.lock 을 잡고 부른다."""
+        r = self.ren.get(aid)
+        no, name = a.get("orig") or (a.get("no", 0), a.get("name", aid))
+        if r:
+            no = int(r.get("no", no) or 0)
+            name = str(r.get("name") or name)[:80]
+        a["no"], a["name"] = no, name
+
+    def rename(self, body):
+        """[번호·이름 바꾸기] — 바둑판이 보낸 것을 기억(moonview.json 'rename')하고 모든 바둑판에 새 목록."""
+        f = json.loads(body.decode("utf-8"))
+        with self.lock:
+            for it in f.get("set") or []:
+                aid = str(it.get("id") or "")
+                if aid not in self.agents:
+                    continue
+                no = max(0, min(9999, int(it.get("no") or 0)))
+                name = str(it.get("name") or "").strip()[:80]
+                self.ren[aid] = {"no": no, "name": name}
+                self.apply_ren(aid, self.agents[aid])
+                log("번호·이름 바꿈", aid, no, name)
+            for aid in f.get("reset") or []:
+                aid = str(aid)
+                if self.ren.pop(aid, None) is not None and aid in self.agents:
+                    self.apply_ren(aid, self.agents[aid])
+                    log("번호·이름 원래대로", aid)
+            ren = dict(self.ren)
+        save_cfg_items({"rename": ren})
+        self.push_list()
+
     def list_payload(self):
         with self.lock:
-            lst = [{"id": k, "name": a["name"], "no": a["no"], "online": a["online"],
-                    "addr": a["addr"], "ver": a.get("ver", "")} for k, a in self.agents.items()]
+            lst = []
+            for k, a in self.agents.items():
+                d = {"id": k, "name": a["name"], "no": a["no"], "online": a["online"],
+                     "addr": a["addr"], "ver": a.get("ver", "")}
+                if k in self.ren and a.get("orig"):        # 바둑판에서 바꾼 PC — [원래대로] 에 보일 설치 때 번호·이름
+                    d["orig_no"], d["orig_name"] = a["orig"]
+                lst.append(d)
         return json.dumps(lst, ensure_ascii=False).encode("utf-8")
 
     def push_list(self):
@@ -330,6 +368,8 @@ class Hub:
             a = self.agents.setdefault(aid, {"thumb": None, "wlock": threading.Lock()})
             a.update(name=str(h.get("name") or aid)[:80], no=int(h.get("no") or 0),
                      online=True, sock=c, addr=str(h.get("addr") or "")[:64], ver=str(h.get("ver") or "")[:20])
+            a["orig"] = (a["no"], a["name"])               # 그 PC 가 설치 때 정한 번호·이름
+            self.apply_ren(aid, a)
         log("수신 붙음", aid, a["name"], addr[0], *(["알림: " + str(h["sq"])[:40]] if h.get("sq") else []))
         self.push_list()
         self.tell_focus(aid)                               # 다시 붙었는데 누가 크게 보고 있었으면 이어서
@@ -748,6 +788,11 @@ class Hub:
                     except Exception:
                         v.offer(("_f", hdr.get("rid")), T_FILE,
                                 file_pack({"rid": hdr.get("rid"), "err": "그 PC 가 지금 연결돼 있지 않습니다"}))
+                elif typ == T_RENAME:                      # [번호·이름 바꾸기]
+                    try:
+                        self.rename(body)
+                    except Exception as e:
+                        log("번호·이름 바꾸기 오류", repr(e)[:160])
                 elif typ == T_UPDATE:                      # [모두 업데이트] (몸통에 ids 가 있으면 그 PC 만)
                     ids = None
                     try:
@@ -5198,6 +5243,107 @@ def run_view(cfg):
         except Exception as e:
             messagebox.showerror("업데이트", "보내지 못했습니다: %r" % e, parent=root)
 
+    def rename_dialog(aid):
+        """[번호·이름 바꾸기] — 바둑판 칸·메인 리스트에서 오른쪽 클릭 (메인 리스트는 번호·이름 칸 두 번 클릭도).
+        이미 쓰는 번호면 두 PC 번호를 맞바꿀지 묻는다. 중계(서버 PC)가 기억하므로 게임 PC 를 다시 깔아도 그대로."""
+        from tkinter import messagebox
+        with lock:
+            ags = list(st["agents"])
+        a = next((x for x in ags if x["id"] == aid), None)
+        if not a:
+            return
+        if not st["sock"]:
+            messagebox.showinfo("번호·이름 바꾸기", "지금 서버에 연결돼 있지 않습니다 — 다시 붙은 뒤에 해 주세요.", parent=root)
+            return
+        F = ("맑은 고딕", 11)
+        w = tk.Toplevel(root, bg="#ffffff")
+        w.title("번호·이름 바꾸기")
+        w.transient(root)
+        w.resizable(False, False)
+        fr = tk.Frame(w, bg="#ffffff")
+        fr.pack(padx=22, pady=(18, 10))
+        tk.Label(fr, text="바둑판 번호", bg="#ffffff", font=F).grid(row=0, column=0, sticky="w", pady=4)
+        nv = tk.StringVar(value=str(a["no"] or ""))
+        en = tk.Entry(fr, textvariable=nv, font=F, width=6, justify="center")
+        en.grid(row=0, column=1, sticky="w", padx=(10, 0), pady=4)
+        tk.Label(fr, text="번 (작은 번호가 앞 칸)", bg="#ffffff", fg="#64748b", font=("맑은 고딕", 10)).grid(
+            row=0, column=2, sticky="w", padx=(6, 0))
+        tk.Label(fr, text="이름", bg="#ffffff", font=F).grid(row=1, column=0, sticky="w", pady=4)
+        mv_ = tk.StringVar(value=a["name"])
+        ee = tk.Entry(fr, textvariable=mv_, font=F, width=40)
+        ee.grid(row=1, column=1, columnspan=2, sticky="w", padx=(10, 0), pady=4)
+        if "orig_no" in a:
+            tk.Label(fr, text="설치 때 정한 것: %s%s" % ("%d번 " % a["orig_no"] if a["orig_no"] else "", a["orig_name"]),
+                     bg="#ffffff", fg="#64748b", font=("맑은 고딕", 10)).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        info = tk.Label(w, text="", bg="#ffffff", fg="#b91c1c", font=("맑은 고딕", 10))
+        info.pack(padx=22, anchor="w")
+
+        def send(obj):
+            try:
+                with slock:
+                    send_msg(st["sock"], T_RENAME, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+                status.configure(text="번호·이름을 바꿨습니다")
+                return True
+            except Exception as e:
+                info.configure(text="보내지 못했습니다: %r" % e)
+                return False
+
+        def save(e=None):
+            t = nv.get().strip()
+            if t and not t.isdigit():
+                info.configure(text="번호는 숫자로만 넣어 주세요 (비우면 번호 없음)")
+                return
+            no, name = int(t or 0), mv_.get().strip()
+            if not name:
+                info.configure(text="이름을 넣어 주세요")
+                return
+            items = [{"id": aid, "no": no, "name": name}]
+            other = next((x for x in ags if no and x["no"] == no and x["id"] != aid), None)
+            if other:
+                r = messagebox.askyesnocancel(
+                    "번호·이름 바꾸기", "%d번은 이미 '%s' 입니다.\n\n[예] 두 PC 번호를 맞바꿉니다 (그 PC 는 %s)\n[아니요] 둘 다 %d번으로 둡니다"
+                    % (no, other["name"], ("%d번으로" % a["no"]) if a["no"] else "번호 없음으로", no), parent=w)
+                if r is None:
+                    return
+                if r:
+                    items.append({"id": other["id"], "no": a["no"] or 0, "name": other["name"]})
+            if send({"set": items}):
+                w.destroy()
+
+        def reset():
+            if send({"reset": [aid]}):
+                w.destroy()
+
+        bar = tk.Frame(w, bg="#ffffff")
+        bar.pack(fill="x", padx=22, pady=(8, 16))
+        for txt, fn in (("취소", w.destroy), ("저장", save)):
+            tk.Button(bar, text=txt, command=fn, font=("맑은 고딕", 10), relief="flat", bg="#e2e8f0", padx=16, pady=3,
+                      cursor="hand2").pack(side="right", padx=(6, 0))
+        if "orig_no" in a:
+            tk.Button(bar, text="원래대로", command=reset, font=("맑은 고딕", 10), relief="flat", bg="#e2e8f0", padx=12,
+                      pady=3, cursor="hand2").pack(side="left")
+        w.bind("<Return>", save)
+        w.bind("<Escape>", lambda e: w.destroy())
+        w.update_idletasks()
+        x = root.winfo_rootx() + max(0, (root.winfo_width() - w.winfo_width()) // 2)
+        y = root.winfo_rooty() + max(0, (root.winfo_height() - w.winfo_height()) // 3)
+        w.geometry("+%d+%d" % (x, y))
+        try:
+            w.grab_set()
+        except Exception:
+            pass
+        en.focus_set()
+        en.select_range(0, "end")
+
+    def pc_menu(e, aid):
+        """칸·줄 오른쪽 클릭 메뉴."""
+        m = tk.Menu(root, tearoff=0, font=("맑은 고딕", 10))
+        m.add_command(label="번호·이름 바꾸기…", command=lambda: rename_dialog(aid))
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
     def lst_click(e):
         row, col = ltv.identify_row(e.y), ltv.identify_column(e.x)
         if row:
@@ -5206,8 +5352,17 @@ def run_view(cfg):
                 root.after(0, lambda: update_one(row))
 
     ltv.bind("<ButtonRelease-1>", lst_click)
-    ltv.bind("<Double-Button-1>", lambda e: ltv.identify_column(e.x) != "#1" and ltv.identify_row(e.y)
-             and zoom(ltv.identify_row(e.y)))
+    def lst_dbl(e):
+        row, col = ltv.identify_row(e.y), ltv.identify_column(e.x)
+        if not row or col == "#1":
+            return
+        if col in ("#2", "#3"):                            # 번호·설정이름 칸은 바꾸기 (12-14)
+            rename_dialog(row)
+        else:
+            zoom(row)
+
+    ltv.bind("<Double-Button-1>", lst_dbl)
+    ltv.bind("<Button-3>", lambda e: ltv.identify_row(e.y) and (select(ltv.identify_row(e.y)), pc_menu(e, ltv.identify_row(e.y))))
 
     # ── 단축키: 바둑판 · 1:1 일반 창 · Moonlight 화면 어디서든 ──
     hot_held = set()
@@ -8401,6 +8556,7 @@ def run_view(cfg):
                 w.bind("<Leave>", lambda e: hover_leave())
                 w.bind("<Button-1>", lambda e, k=a["id"]: tile_click(k))
                 w.bind("<Double-Button-1>", lambda e, k=a["id"]: None if cfg.get("one_click", False) else zoom(k))
+                w.bind("<Button-3>", lambda e, k=a["id"]: pc_menu(e, k))
             cells[a["id"]] = {"frame": fr, "lbl": lbl, "photo": blank, "cw": cw, "ch": ch}
 
     ready = {}                                             # 뒤에서 풀고 칸 크기로 줄여 둔 작은 그림 — 바둑판(Tk)은 붙이기만

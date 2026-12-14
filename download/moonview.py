@@ -80,7 +80,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.152"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.153"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -1985,7 +1985,9 @@ def vid_send(cfg, req):
                             continue
                         fr = last_fr
                     t_enc = time.time()
-                    if fmt != "bgra" or fr.width != enc.width:
+                    if fmt == "yuv420p":                   # 바둑판(SDL)은 HD 화면을 BT.709 로 그린다 — 기본값(BT.601)으로 바꾸면 초록·빨강이 어둡게 틀어졌다 (12-14 '흐리고 어둡다')
+                        fr = fr.reformat(width=enc.width, height=enc.height, format=fmt, dst_colorspace="ITU709", dst_color_range="MPEG")
+                    elif fmt != "bgra" or fr.width != enc.width:
                         fr = fr.reformat(width=enc.width, height=enc.height, format=fmt)
                     if want_key():
                         try:

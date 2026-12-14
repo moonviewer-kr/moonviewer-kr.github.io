@@ -36,7 +36,7 @@ DEFAULT = {
     "ratio": [16, 9],       # 바둑판 칸 비율 가로:세로 — [PC 배치 설정] 에서 정한다 (리모트티처럼)
     "hotkeys": None,        # 단축키 — [환경 설정] 단축키 표에서 정한다 (None = 리모트티와 같은 기본값)
     "hotkeys_off": False,   # 단축키 사용 안 함
-    "mon_ms": 0, "mon_q": 0,   # 중계만 씀: [모니터링 화면 설정] 새로고침 주기(ms)·화질(%) — 0 이면 수신 PC 기본값
+    "mon_ms": 500, "mon_q": 0,   # 중계만 씀: [모니터링 화면 설정] 새로고침 주기(ms)·화질(%) — 0 이면 수신 PC 기본값
     "moon_addr": "",        # 이 PC 로 Moonlight 가 붙을 주소 (비우면 Tailscale 주소를 스스로 찾음)
     "moonlight": r"C:\Program Files\Moonlight Game Streaming\Moonlight.exe",
     "moon_app": "Desktop",  # Sunshine 쪽 앱 이름
@@ -78,7 +78,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.117"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.121"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -631,6 +631,16 @@ class Hub:
         v.offer("_mon", T_MON, self.mon_payload())
         for k, p in thumbs:
             v.offer(k, T_THUMB, p)
+        try:                                               # 옛 바둑판이 붙으면 중계의 새 판을 보내 스스로 바꾸게 (회사 바둑판이 .37 에 멈춰 있었음)
+            with open(os.path.abspath(__file__), "rb") as f:
+                code = f.read()
+            fv = file_version(code) or ""
+            if ver and ver_tuple(VIEW_UPDATE_MIN) <= ver_tuple(ver) < ver_tuple(fv):
+                compile(code, "moonview.py", "exec")
+                v.offer("_vupd", T_VUPDATE, code)
+                log("옛 바둑판에 새 판 보냄", addr[0], ver, "→", fv)
+        except Exception as e:
+            log("옛 바둑판 업데이트 실패", repr(e)[:120])
         threading.Thread(target=v.pump, daemon=True).start()
         try:
             while not v.dead:
@@ -4020,7 +4030,7 @@ def run_view(cfg):
         tk.Label(pg, text="모니터링 화면 설정", bg="#fff", font=("맑은 고딕", 20)).pack(anchor="w")
         tk.Frame(pg, bg="#000", height=2).pack(fill="x", pady=(4, 14))
         mon = st.get("mon") or {}
-        ms_var = tk.IntVar(value=int(mon.get("ms") or 1500))
+        ms_var = tk.IntVar(value=int(mon.get("ms") or 500))
         q_var = tk.IntVar(value=int(mon.get("q") or 55))        # 밀대
         q_txt = tk.StringVar(value=str(q_var.get()))             # 숫자 칸 (비워도 오류 안 나게 따로 두고 맞춘다)
 
@@ -4059,7 +4069,7 @@ def run_view(cfg):
         tk.Spinbox(r6, from_=10, to=100, width=5, textvariable=q_txt, font=F, justify="right").pack(side="left", padx=6)
         tk.Label(r6, text="%", bg="#fff", fg="#1f4fd8", font=F).pack(side="left")
         tk.Label(pg, text="※ 게임 PC 전부에 바로 적용됩니다 (중계가 기억). 주기를 짧게·화질을 높게 할수록 인터넷과\n"
-                          "    게임 PC 부담이 커집니다. 처음 값: 1500ms · 55%",
+                          "    게임 PC 부담이 커집니다. 처음 값: 500ms · 55%",
                  bg="#fff", fg="#666", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(10, 0))
 
         def num(var, lo, hi, name):
@@ -4088,7 +4098,7 @@ def run_view(cfg):
             mk.set(hk, off_var.get())
             st["relayout"] = True
             old = st.get("mon") or {}
-            if (ms, q) != (int(old.get("ms") or 1500), int(old.get("q") or 55)) and st["sock"]:
+            if (ms, q) != (int(old.get("ms") or 500), int(old.get("q") or 55)) and st["sock"]:
                 try:
                     with slock:
                         send_msg(st["sock"], T_MON, json.dumps({"ms": ms, "q": q}).encode("utf-8"))
@@ -4257,6 +4267,8 @@ def run_view(cfg):
               padx=10, command=pair_dialog).pack(side="right", padx=4, pady=2)
     tk.Button(bar, text="⚙ 환경 설정", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
               padx=10, command=lambda: settings_dialog("hot")).pack(side="right", padx=4, pady=2)
+    tk.Label(bar, text="버전 ." + VERSION.rsplit(".", 1)[-1], font=("맑은 고딕", 10), bg=bar.cget("bg"),
+             fg="#9aa0a6").pack(side="right", padx=(4, 0), pady=2)   # 환경 설정 왼쪽에 버전 끝자리 (최신인지 보기 쉽게)
     status.pack(side="left", fill="x", expand=True)
 
     # ── 위 메뉴 (리모트티처럼) ──
@@ -5099,6 +5111,14 @@ def run_view(cfg):
             tb_tip(None)
             return
         tb_draw()
+        if h:
+            tb_fire(h[0])
+            tb["down"] = None                              # 눌렀다는 표시는 남기지 않는다 — 누른 채 있는 동안 띠가 창을 못 따라가던 원인
+
+    def tb_soon():
+        """창 크기·자리가 바뀌는 일 뒤에 띠를 몇 번 더 맞춘다 — 창이 다 커지기 전에 한 번만 재서 옛 자리에 남던 것 (12-14)."""
+        for ms in (30, 120, 300, 700, 1500):
+            root.after(ms, lambda: (tb.update(t=0.0), tb_tick()))
 
     def tb_up(e):
         if tb["drag"]:
@@ -5107,18 +5127,20 @@ def run_view(cfg):
                 tb["rel"] = (int(tb["pos"][0] - tb["base"][0]), 0)
                 save_cfg_items({"tb_rel": list(tb["rel"])})
             return
-        h = tb_hit(e)
-        act = tb["down"]
         tb["down"] = None
-        log("단추 띠 누름", act, "(손 뗀 곳이 다른 단추)" if not h or act != h[0] else "")
         tb_draw()
-        if h and act == h[0] and act in ("hide", "show"):   # 메뉴 숨기기 / 보이기 — 다음에 켤 때도 그대로
+
+    def tb_fire(act):
+        """단추를 누르는 순간 바로 — 예전엔 손을 뗄 때 같은 단추 위여야만 먹어서, 누르는 사이 살짝 움직이면 반응이 없었다 (12-14 사용자 '반응 없을 때가 있다')."""
+        log("단추 띠 누름", act)
+        tb_soon()
+        if act in ("hide", "show"):   # 메뉴 숨기기 / 보이기 — 다음에 켤 때도 그대로
             tb["mini"] = act == "hide"
             save_cfg_items({"tb_mini": tb["mini"]})
             tb_tip(None)
             tb["hover"], tb["shown"], tb["t"] = None, None, 0.0
             tb_tick()
-        elif h and act == h[0] and tb["ctx"]:
+        elif tb["ctx"]:
             tb_tip(None)
             tgt = (tb.get("last") or (0,))[0]
             if tb["ctx"] == "moon" and tgt and ctypes_fg() != tgt:   # 앞 창이 아닌 고화질 위 띠를 눌렀으면 그 창부터 앞으로 (단추가 엉뚱한 창에 안 가게)
@@ -5173,7 +5195,7 @@ def run_view(cfg):
             pid, maid = moon_front()
             if maid:
                 target, ctx, aid = fg, "moon", maid
-        if fg and fg in (getattr(tb["win"], "_tb_hwnd", 0), getattr(tb["tip"], "_tb_hwnd", 0)):
+        if fg and fg in (getattr(tb["win"], "_tb_hwnd", 0), getattr(tb["tip"], "_tb_hwnd", 0)) and (tb["drag"] or tb["down"]):
             return                                         # 띠를 누르는 중 — 그대로
         r = wintypes.RECT()
         u.MonitorFromRect.restype = ctypes.c_void_p
@@ -5643,6 +5665,7 @@ def run_view(cfg):
                 x, y = r.left, r.top
             u.SetWindowPos(h, 0, x, y, w, hh, 0x0004 | 0x0010 | 0x0020)   # NOZORDER·NOACTIVATE·FRAMECHANGED
             big["full"] = on
+            tb_soon()
             try:                                                   # 작업 표시줄이 이 창 뒤로 가게
                 fn = tbar_tab(h, None)
                 if fn:
@@ -7021,8 +7044,28 @@ def run_view(cfg):
         except Exception:
             pass
 
+    def last_to_tile():
+        """큰 창에서 마지막으로 본 화면을 그 PC 칸에 바로 — 작은 그림이 늦게 바뀌어 '봤나 안 봤나' 헷갈리지 않게."""
+        stm = vid.get("show")                              # 지금 보던 TCP 화면의 마지막으로 푼 장
+        aid = big.get("aid")
+        if not stm or stm.get("aid") != aid or not stm.get("last"):
+            return
+        try:
+            fr = stm["last"]
+            w = 640
+            h = max(2, int(w * fr.height / fr.width)) // 2 * 2
+            im = fr.reformat(width=w, height=h, format="rgb24").to_image()
+            b = io.BytesIO()
+            im.save(b, "JPEG", quality=80)
+            with lock:
+                st["thumbs"][aid] = b.getvalue()
+                st["dirty"].add(aid)
+        except Exception as e:
+            log("마지막 화면 칸에 넣기 실패", repr(e)[:120])
+
     def big_close():
         release_all()
+        last_to_tile()
         vid_stop()
         if big["win"]:
             try:                                           # 내가 옮겨 둔 자리·크기를 기억 — 다음에도 거기에 뜬다
@@ -7067,6 +7110,7 @@ def run_view(cfg):
     def big_switch(a):
         """열려 있는 큰 창에서 다른 PC 로 바로 넘어간다 — 창을 새로 만들지 않아 끌어오는 느낌이 없다."""
         release_all()
+        last_to_tile()
         ctl, txt, fg = big_caption(a)
         big["win"].title(txt if not ctl else "%s — MoonView" % a["name"])   # 윗줄이 없으니 안내는 제목줄에
         big["cap"].configure(text=txt, fg=fg)
@@ -7611,6 +7655,30 @@ def run_view(cfg):
                 w.bind("<Double-Button-1>", lambda e, k=a["id"]: None if cfg.get("one_click", False) else zoom(k))
             cells[a["id"]] = {"frame": fr, "lbl": lbl, "photo": blank, "cw": cw, "ch": ch}
 
+    ready = {}                                             # 뒤에서 풀고 칸 크기로 줄여 둔 작은 그림 — 바둑판(Tk)은 붙이기만
+
+    def thumb_work():
+        """작은 그림 풀기·줄이기를 바둑판 밖 일꾼이 — 예전엔 Tk 가 직접 해서 큰 창이 열려 있으면 0.2초에 2칸만 바꿨고,
+        22대면 한 칸이 2초 넘게 늦었다 (12-14 사용자 '바둑판 움직임이 많이 느리다')."""
+        while True:
+            time.sleep(0.05)
+            try:
+                with lock:
+                    todo = [(k, st["thumbs"][k]) for k in st["dirty"] if k in cells and k in st["thumbs"]]
+                    st["dirty"].clear()
+                for k, jpg in todo:
+                    c = cells.get(k)
+                    if not c:
+                        continue
+                    im = Image.open(io.BytesIO(jpg))
+                    im.draft("RGB", (c["cw"], c["ch"]))
+                    im = im.convert("RGB").resize((c["cw"], c["ch"]), Image.BILINEAR)   # 칸 비율에 꽉 (리모트티처럼)
+                    with lock:
+                        ready[k] = im
+            except Exception as e:
+                log("작은 그림 풀기 오류", repr(e)[:120])
+    threading.Thread(target=thumb_work, daemon=True).start()
+
     def tick():
         w, h = grid.winfo_width(), grid.winfo_height()
         if (w, h) != (size[0], size[1]):
@@ -7621,21 +7689,22 @@ def run_view(cfg):
         if st["relayout"] and w > 50:
             st["relayout"] = False
             layout()
-        with lock:
-            if big["win"]:                                 # 큰 창을 보는 동안엔 칸을 한 번에 2개씩만 — 21개를 한꺼번에 바꾸면 0.06~0.16초 멈춰 클릭·키가 늦었다 (12-13 잼)
-                pick = list(st["dirty"])[:2]
-                st["dirty"].difference_update(pick)
-                todo = [(k, st["thumbs"][k]) for k in pick if k in cells]
-            else:
-                todo = [(k, st["thumbs"][k]) for k in st["dirty"] if k in cells]
-                st["dirty"].clear()
+        with lock:                                         # 풀어 둔 것을 붙이기만 (장당 1ms 안팎) — 큰 창을 보는 동안엔 한 번에 8칸까지 (클릭·키가 안 늦게)
+            todo = list(ready.items())[:8 if big["win"] else 64]
+            for k, _ in todo:
+                ready.pop(k, None)
             on = sum(1 for a in st["agents"] if a["online"])
             total = len(st["agents"])
-        for k, jpg in todo:
-            c = cells[k]
+        for k, im in todo:
+            c = cells.get(k)
+            if not c:
+                continue
+            if im.size != (c["cw"], c["ch"]):              # 그새 칸 크기가 바뀜 — 다시 풀게
+                with lock:
+                    st["dirty"].add(k)
+                continue
             try:
-                im = Image.open(io.BytesIO(jpg)).convert("RGB")
-                c["photo"] = ImageTk.PhotoImage(im.resize((c["cw"], c["ch"]), Image.BILINEAR))   # 칸 비율에 꽉 (리모트티처럼)
+                c["photo"] = ImageTk.PhotoImage(im)
                 c["lbl"].configure(image=c["photo"])
             except Exception:
                 pass
@@ -7659,7 +7728,7 @@ def run_view(cfg):
                 cfg["hub"], cfg["port"],
                 "연결됨" if st["conn"] else "중계에 연결 안 됨 — 다시 시도 중")
                 + ("   ·   ● 메인 복사 켜짐 (%d대)" % len(copy_targets()) if copy["on"] else ""))
-        root.after(200, tick)
+        root.after(100, tick)                              # 작은 그림이 1초 4장까지 오니 0.1초마다 붙인다
 
     threading.Thread(target=net, daemon=True).start()
     threading.Thread(target=lambda: (av_quick(), gpu_ok()), daemon=True).start()   # 처음 열 때 불러오느라 0.13초 멈추지 않게 미리

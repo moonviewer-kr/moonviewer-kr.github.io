@@ -80,7 +80,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.146"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.152"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -501,6 +501,8 @@ class Hub:
         slot["active"] = int(h.get("rate") or 60) >= 30   # 미리 받기(느리게)는 '보는 중' 이 아님 — 그 PC 작은 그림은 계속
         req = {"sid": sid, "kbps": int(h.get("kbps") or 15000), "fps": int(h.get("fps") or 60),
                "rate": int(h.get("rate") or 60)}
+        if h.get("w"):                                     # 1:1 화면 크기 줄이기 (CPU 압축일 때)
+            req["w"] = max(640, min(3840, int(h["w"])))
         if h.get("way"):                                   # 시험용 찍기 방식
             req["way"] = str(h.get("way"))[:8]
         if h.get("prio") == 0:                             # 시험용: 게임 클라 양보 끔
@@ -1602,6 +1604,7 @@ def vid_send(cfg, req):
         s.settimeout(15)
         fps = max(10, min(60, int(req.get("fps") or 60)))
         kbps = max(2000, min(60000, int(req.get("kbps") or 15000)))
+        mw = int(req.get("w") or 0)                        # 바둑판이 고른 1:1 화면 폭 (0 = 원래) — CPU 압축일 때만 줄인다
         ctl = {"rate": max(1, min(fps, int(req.get("rate") or fps))), "ev": threading.Event()}
         VID_CTLS.append(ctl)
         vid_one_high(ctl)
@@ -1666,6 +1669,26 @@ def vid_send(cfg, req):
             ctl["ev"].set()                                # 끝나지 않고 '동시에 둘' 자리를 차지 → 그 뒤로 그 PC 를 열어도 TCP 화면이 안 옴 (12-13 no3 실측)
         threading.Thread(target=ctl_rd, daemon=True).start()
         sk = {"t": time.time(), "cap": 0, "enc": 0, "enc_s": 0.0, "send_s": 0.0}   # 5초마다 게임 PC 쪽 속도를 바둑판에 (렉 원인 가리기)
+        cpu_ = {"t": 0.0, "v": 0, "me": 0, "pk": 0, "a": None}
+
+        def cpu_now():
+            """이 PC 전체 CPU % · 문뷰 몫 % (1초마다 다시 잰다) — 절전 풀 때 게임이 CPU 를 다 쓰면 문뷰가 물러나게 (12-14 no17)."""
+            if time.time() - cpu_["t"] < 1.0:
+                return cpu_["v"]
+            FT = ctypes.c_ulonglong
+            i, kk, uu, c_, e_, pk_, pu_ = FT(), FT(), FT(), FT(), FT(), FT(), FT()
+            k32.GetSystemTimes(ctypes.byref(i), ctypes.byref(kk), ctypes.byref(uu))
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.GetProcessTimes(ctypes.c_void_p(k32.GetCurrentProcess()), ctypes.byref(c_), ctypes.byref(e_), ctypes.byref(pk_), ctypes.byref(pu_))
+            b = (i.value, kk.value + uu.value, pk_.value + pu_.value)
+            a = cpu_["a"]
+            if a and b[1] > a[1]:
+                tot = b[1] - a[1]
+                cpu_["v"] = round(100 * (1 - (b[0] - a[0]) / tot))
+                cpu_["me"] = round(100 * (b[2] - a[2]) / tot)
+                cpu_["pk"] = max(cpu_["pk"], cpu_["v"])
+            cpu_.update(a=b, t=time.time())
+            return cpu_["v"]
 
         def tick(n_cap, enc_s, send_s, way):
             sk["cap"] += n_cap
@@ -1676,7 +1699,9 @@ def vid_send(cfg, req):
                 dt = time.time() - sk["t"]
                 st5 = {"찍기장": round(sk["cap"] / dt), "압축장": round(sk["enc"] / dt),
                        "압축ms": round(sk["enc_s"] / max(1, sk["enc"]) * 1000, 1),
-                       "보내기ms": round(sk["send_s"] / max(1, sk["enc"]) * 1000, 1), "속도": ctl["rate"], "방식": way}
+                       "보내기ms": round(sk["send_s"] / max(1, sk["enc"]) * 1000, 1), "속도": ctl["rate"], "방식": way,
+                       "CPU": cpu_now(), "CPU최고": cpu_["pk"], "문뷰CPU": cpu_["me"]}
+                cpu_["pk"] = 0
                 if vu[0] and vu[0].on:
                     st5["UDP"] = dict(vu[0].st)
                 tsend(T_VINFO, json.dumps({"stat": st5}).encode("utf-8"))
@@ -1846,7 +1871,8 @@ def vid_send(cfg, req):
                         # dup_frames=0 — 화면이 안 바뀌어도 1초 60번 그래픽카드에서 꺼내 압축하던 것을 새 그림일 때만 (모든 PC).
                         # 12-13 no9 같은 화면 실측: 리모트티 1초 14번 바뀜 ↔ 문뷰 4.4번 (같은 그림을 20장씩 꺼내 보내느라 꽉 찬 그래픽카드를 더 막음)
                         # 12-13 no11: 클라 16개가 싸워 CPU 100% 인데 화면은 1초 16번만 바뀜 — 같은 그림 44장 꺼내기·압축(문뷰 CPU 6~18%)을 게임에 돌려준다
-                        inp = av.open("ddagrab=output_idx=0:framerate=%d:draw_mouse=0:dup_frames=0,hwdownload,format=bgra" % (min(fps, 30) if pyx_now() else fps), format="lavfi",   # CPU 압축이면 찍기도 30장 (꺼내기 반)
+                        sc = (",scale='min(%d,iw)':-2" % mw) if mw and pyx_now() else ""   # 줄이기 (12-14). 30장 제한은 그대로 — 풀었더니 no17 이 30장·멈춤 0.05초 → 7~33장·멈춤 0.3초 (꽉 찬 그래픽카드에서 1초 60번 꺼내기가 게임을 막음)
+                        inp = av.open("ddagrab=output_idx=0:framerate=%d:draw_mouse=0:dup_frames=0,hwdownload,format=bgra%s" % (min(fps, 30) if pyx_now() else fps, sc), format="lavfi",   # CPU 압축이면 찍기도 30장 (꺼내기 반)
                                       container_options={"probesize": "32", "analyzeduration": "0"})   # 길게 살펴보지 않고 바로
                         VID_DDA[0] += 1
                         break
@@ -1947,8 +1973,9 @@ def vid_send(cfg, req):
                             f.kill()
                             f = None
                     if enc.name == "libx264" and fps > 30:  # CPU 압축(바쁜 PC)은 1초 30장까지 — 기다리는 동안 들어온 것 중 최신 장을 쓴다
-                        w_ = t_enc + 1 / 30.0 - time.time()
-                        if 0 < w_ < 0.05:
+                        lim_ = 15.0 if cpu_now() >= 90 else 30.0   # 절전을 풀어 게임이 CPU 를 다 쓰는 동안엔 15장으로 물러난다 (12-14 no17)
+                        w_ = t_enc + 1 / lim_ - time.time()
+                        if 0 < w_ < 0.08:
                             time.sleep(w_)
                     try:
                         fr = q.get(timeout=0.5)
@@ -2882,6 +2909,29 @@ def agent_stats(prev):
 
 
 SUN_QUIET = [""]                                           # Sunshine 알림 끄기 결과 (중계 기록에 남김)
+
+
+def sunshine_off(cfg):
+    """1:1 이 TCP 화면(PyAV)으로만 열리게 된 뒤로 안 쓰는 Sunshine(고화질 Moonlight 송출)을 끈다 — 그래픽 메모리 90~120MB 를 게임에 돌려준다 (12-14 사용자).
+    서비스는 멈추고 '수동' 으로 (지우지 않음 — moonview.json 에 "sun_off": false 면 다시 자동으로 켠다)."""
+    import ctypes, subprocess
+    if not os.path.exists(os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Sunshine")):
+        return "Sunshine 없음"
+    import importlib.util
+    if not importlib.util.find_spec("av"):                 # TCP 화면을 보낼 수 있는 PC 만 (없으면 고화질이 유일한 1:1 길)
+        return "PyAV 없음 — 고화질용으로 둠"
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        return "관리자 아님"
+    if cfg.get("sun_off", True):
+        ps = ("Get-Service -Name '*Sunshine*' -EA SilentlyContinue | %{ if ($_.Status -ne 'Stopped') { Stop-Service $_ -Force }; "
+              "Set-Service -Name $_.Name -StartupType Manual }; Get-Process sunshine -EA SilentlyContinue | Stop-Process -Force; "
+              "(Get-Service -Name '*Sunshine*' -EA SilentlyContinue | %{ $_.Status.ToString() + '/' + $_.StartType }) -join ','")
+    else:
+        ps = ("Get-Service -Name '*Sunshine*' -EA SilentlyContinue | %{ Set-Service -Name $_.Name -StartupType Automatic; Start-Service -Name $_.Name }; "
+              "(Get-Service -Name '*Sunshine*' -EA SilentlyContinue | %{ $_.Status.ToString() + '/' + $_.StartType }) -join ','")
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                       creationflags=0x08000000, timeout=90)
+    return ("끔 " if cfg.get("sun_off", True) else "다시 켬 ") + (r.stdout or "").strip()[:80]
 
 
 def sunshine_quiet():
@@ -4008,10 +4058,12 @@ def run_agent(cfg):
         threading.Thread(target=lambda: (agent_logon_task(), guard_install(), check_lnk()), daemon=True).start()
         threading.Thread(target=frl_watch, daemon=True).start()
     try:
-        SUN_QUIET[0] = sunshine_quiet()
+        SUN_QUIET[0] = sunshine_off(cfg)
+        if SUN_QUIET[0].startswith(("PyAV", "다시")):        # 고화질을 쓰는 PC 만 알림 끄기 (꺼 둔 Sunshine 을 다시 켜지 않게)
+            SUN_QUIET[0] += " · 알림 " + sunshine_quiet()
     except Exception as e:
         SUN_QUIET[0] = "오류 %r" % e
-    log("Sunshine 알림", SUN_QUIET[0])
+    log("Sunshine", SUN_QUIET[0])
     def pace():
         try:
             log("보내기 속도 상한", tailscale_pace(cfg))
@@ -5773,6 +5825,12 @@ def run_view(cfg):
         tk.Label(r7, text="보내는 양", bg="#fff", font=F).pack(side="left")
         tk.Spinbox(r7, from_=5, to=40, width=4, textvariable=kb_var, font=F, justify="right", state="readonly").pack(side="left", padx=6)
         tk.Label(r7, text="Mb   (TCP 화면 · 처음 값 15, 리모트티는 약 20)", bg="#fff", font=F).pack(side="left")
+        vw_var = tk.IntVar(value=int(cfg.get("vid_w") or 0))   # 1:1 화면 크기 (12-14 사용자 '해상도를 줄이고 빠르게')
+        r8 = tk.Frame(g5, bg="#fff")
+        r8.pack(anchor="w", pady=(6, 0))
+        tk.Label(r8, text="1:1 화면 크기", bg="#fff", font=F).pack(side="left")
+        for v_, t_ in ((0, "원래 크기"), (1920, "1920"), (1760, "1760"), (1600, "1600 (가장 빠르게)")):
+            tk.Radiobutton(r8, text=t_, variable=vw_var, value=v_, bg="#fff", font=F, activebackground="#fff").pack(side="left", padx=(8, 0))
         tk.Label(g5, text="※ TCP 화면은 조각이 빠지지 않아 멈춤·흐림이 없습니다. 높일수록 선명하고, 회선이 모자라면 조금 늦어집니다.\n"
                           "※ 바꾼 화질은 PC 화면을 다음에 열 때부터 적용됩니다.",
                  bg="#fff", fg="#1f4fd8", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(8, 0))
@@ -5874,9 +5932,10 @@ def run_view(cfg):
             hk.update(work)
             kbps = min(40, max(5, int(kb_var.get()))) * 1000
             cd_ = "" if cap_var.get() == cap_dir({}) else cap_var.get()   # 처음 위치면 비워 둔다 (사진 폴더가 바뀌어도 따라가게)
-            cfg.update(hotkeys=work, hotkeys_off=off_var.get(), cols=cols, ratio=[rwv, rhv], vid_kbps=kbps, cap_dir=cd_)
+            cfg.update(hotkeys=work, hotkeys_off=off_var.get(), cols=cols, ratio=[rwv, rhv], vid_kbps=kbps, cap_dir=cd_,
+                       vid_w=vw_var.get())
             save_cfg_items({"hotkeys": work, "hotkeys_off": off_var.get(), "cols": cols, "ratio": [rwv, rhv],
-                            "vid_kbps": kbps, "cap_dir": cd_})
+                            "vid_kbps": kbps, "cap_dir": cd_, "vid_w": vw_var.get()})
             mk.set(hk, off_var.get())
             st["relayout"] = True
             old = st.get("mon") or {}
@@ -6333,7 +6392,7 @@ def run_view(cfg):
     lsty.configure("Lst.Treeview", font=("맑은 고딕", 11), rowheight=30)
     lsty.configure("Lst.Treeview.Heading", font=("맑은 고딕", 11, "bold"))
     LCOLS = (("upd", "업데이트", 125), ("no", "번호", 50), ("name", "설정이름", 440), ("addr_old", "기존 아이피", 135), ("addr", "접속 아이피", 125),
-             ("cpu_nm", "CPU", 160), ("cpu", "CPU 사용량", 100), ("gpu_nm", "그래픽카드", 200), ("gpu", "GPU 사용량", 100),
+             ("cpu_nm", "CPU", 160), ("cpu", "CPU 사용량", 100), ("gpu_nm", "그래픽카드", 200), ("gpu", "GPU 사용량", 100), ("gmem", "그래픽 메모리", 150),
              ("mb_nm", "메인보드", 230),
              ("disk", "Hdd 남은용량", 112), ("ram", "램 사용량", 118),
              ("res", "해상도", 160), ("up", "컴퓨터 동작시간", 128), ("ver", "버전", 110), ("state", "상태", 55))
@@ -6365,7 +6424,9 @@ def run_view(cfg):
             vals = ("⬆ 업데이트 필요" if need else ("최신" if a["online"] else ""),
                     "%s번" % a["no"] if a["no"] else "", "  " + a["name"], a.get("addr_old", ""), a.get("addr", ""),
                     x.get("cpu_nm", ""), "%d%%" % x["cpu"] if "cpu" in x else "",
-                    x.get("gpu_nm", ""), "%d%%" % x["g_use"] if "g_use" in x else "", x.get("mb_nm", ""),
+                    x.get("gpu_nm", ""), "%d%%" % x["g_use"] if "g_use" in x else "",
+                    ("%.1f / %dGB (%d%%)" % (x["g_mem"], x["g_tot"], round(100 * x["g_mem"] / x["g_tot"])))   # 꽉 찬 PC 는 게임 창을 줄일 후보 (12-14)
+                    if x.get("g_tot") and "g_mem" in x else "", x.get("mb_nm", ""),
                     "%d GB" % x["disk_gb"] if "disk_gb" in x else "",
                     "%d%% / %dGB" % (x["ram"], x.get("ram_gb", 0)) if "ram" in x else "",
                     ("%d * %d" % tuple(res) + (" (%d%%)" % x["scale"] if x.get("scale", 100) != 100 else "")) if res else "",
@@ -9018,7 +9079,8 @@ def run_view(cfg):
             r0 = stm["rate"]
             send_msg(s, T_HELLO, json.dumps({"role": "vview", "token": cfg["token"], "aid": aid, "ver": VERSION,
                                              "kbps": int(cfg.get("vid_kbps") or 15000),
-                                             "fps": int(cfg.get("vid_fps") or 60), "rate": r0}).encode("utf-8"))
+                                             "fps": int(cfg.get("vid_fps") or 60), "rate": r0,
+                                             "w": int(cfg.get("vid_w") or 0)}).encode("utf-8"))
             iq = queue.Queue()                             # 받은 것 (TCP 는 읽는 일꾼이, UDP 는 VURecv 가 넣는다)
             if cfg.get("udp_vid", True):                   # UDP 화면 (파섹처럼) — 게임 PC 와 직접 길이 있으면
                 with lock:

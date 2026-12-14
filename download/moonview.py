@@ -78,7 +78,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.127"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.128"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -6508,9 +6508,8 @@ def run_view(cfg):
             tf = tk.Frame(fr, bg="#e2e8f0")
             tf.pack(fill="both", expand=True)
             tv = ttk.Treeview(tf, columns=("size", "date"), style="F.Treeview", selectmode="extended")
-            tv.heading("#0", text="파일명", anchor="w")
-            tv.heading("size", text="크기")
-            tv.heading("date", text="수정날짜")
+            for c_, t_ in (("#0", "파일명"), ("size", "크기"), ("date", "수정날짜")):   # 누르면 그 기준으로 정렬, 한 번 더 누르면 거꾸로 (12-14 사용자)
+                tv.heading(c_, text=t_, anchor="w" if c_ == "#0" else "center", command=lambda c_=c_: set_sort(P, c_))
             tv.column("#0", width=int(330 * sc), stretch=True)
             tv.column("size", width=int(95 * sc), anchor="e", stretch=False)
             tv.column("date", width=int(140 * sc), anchor="center", stretch=False)
@@ -6565,8 +6564,30 @@ def run_view(cfg):
                 p = P["hist"].pop()
                 go(P, p, keep=True)
 
+        SORT_KEY = {"#0": "name", "size": "size", "date": "date"}
+        SORT_TXT = {"#0": "파일명", "size": "크기", "date": "수정날짜"}
+
+        def set_sort(P, col):
+            """머리글을 누름 — 같은 칸이면 순서만 뒤집고, 다른 칸이면 그 기준으로 (날짜·크기는 새것·큰 것부터, 이름은 가나다순).
+            고른 것은 기억해 다음에 창을 열 때도 그대로."""
+            k = SORT_KEY[col]
+            cur = P.get("sort") or tuple(cfg.get("file_sort") or ("name", False))
+            P["sort"] = (k, not cur[1]) if cur[0] == k else (k, k != "name")
+            try:
+                cfg["file_sort"] = list(P["sort"])
+                save_cfg_items({"file_sort": list(P["sort"])})
+            except Exception:
+                pass
+            if P.get("last"):
+                show(P, P["last"], quiet=True)
+
         def show(P, h, quiet=False):
             tv = P["tv"]
+            P["last"] = h
+            k, desc = P.get("sort") or tuple(cfg.get("file_sort") or ("name", False))
+            P["sort"] = (k, desc)
+            for c_, kk in SORT_KEY.items():               # 지금 기준인 머리글에 ▲▼
+                tv.heading(c_, text=SORT_TXT[c_] + ((" ▼" if desc else " ▲") if kk == k else ""))
             tv.delete(*tv.get_children())
             P["items"] = {}
             drives = h["path"] == "::drives"
@@ -6576,7 +6597,14 @@ def run_view(cfg):
                 P["cb"]["values"] = ([h["path"]] + vals)[:15]
             if not drives:
                 tv.insert("", "end", iid="..", text="  ..", image=ic["up"], values=("", ""), tags=("up",))
-            items = sorted(h["items"], key=lambda x: (not x[1], x[0].casefold()))
+            items = sorted(h["items"], key=lambda x: x[0].casefold())   # 같은 값끼리는 이름순
+            if not drives and k == "date":
+                items.sort(key=lambda x: x[3] or 0, reverse=desc)
+            elif not drives and k == "size":
+                items.sort(key=lambda x: x[2] or 0, reverse=desc)
+            elif desc:
+                items.reverse()
+            items.sort(key=lambda x: not x[1])             # 폴더는 늘 위 (탐색기처럼)
             for i, (name, isd, size, mt) in enumerate(items):
                 iid = "i%d" % i
                 P["items"][iid] = (name, isd, size)

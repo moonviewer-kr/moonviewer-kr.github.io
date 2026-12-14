@@ -80,7 +80,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.153"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.159"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -1239,7 +1239,7 @@ def vram_full():
         time.sleep(0.25)
         b = st_()
         cpu = 100 * (1 - (b[0] - a[0]) / max(1, b[1] - a[1]))
-        v = bool(tot) and used >= tot * 0.92 and cpu < 80
+        v = bool(tot) and used >= tot * 0.92                # CPU 조건은 뺌 — no17(CPU 87~95%)이 그래픽카드 압축에 남아 1초 3~18장 (CPU 압축 땐 30장·멈춤 0.04초). CPU 가 90% 넘으면 15장으로 물러나니 게임을 크게 안 막는다 (12-14)
         if v != FULLV["v"]:
             log("그래픽 메모리 %.1f/%dGB · CPU %.0f%% →" % (used, tot, cpu), "1:1 화면 CPU 압축" if v else "그래픽카드 압축")
         FULLV["v"] = v
@@ -1835,10 +1835,11 @@ def vid_send(cfg, req):
                     enc.width, enc.height, enc.pix_fmt = im.width // 2 * 2, im.height // 2 * 2, "yuv420p"
                     enc.time_base, enc.framerate = fractions.Fraction(1, fps), fps
                     enc.gop_size, enc.max_b_frames = fps * 600, 0
+                    enc.colorspace = enc.color_primaries = enc.color_trc = enc.color_range = 1   # BT.709·보통 밝기 범위 꼬리표 — 받는 쪽 모든 그리기 길이 같은 색으로 (12-14)
                     enc.options = {"preset": "veryfast", "tune": "zerolatency", "crf": "20", "threads": "4" if gdi else "2"}   # ultrafast 는 네모 경계 다듬기(디블록)를 꺼서 열 때 잠깐 네모가 보였다 — 1장 5→9ms 라 그대로 가벼움 (12-13)
                     enc.open()
                     info("x264 (그래픽카드 안 씀)" if gdi else "x264 (가벼운 미리 받기)", enc.width, enc.height)
-                fr = av.VideoFrame.from_image(im).reformat(width=enc.width, height=enc.height, format="yuv420p")
+                fr = av.VideoFrame.from_image(im).reformat(width=enc.width, height=enc.height, format="yuv420p", dst_colorspace="ITU709", dst_color_range="MPEG")
                 if want_key():
                     try:
                         fr.pict_type = av.video.frame.PictureType.I
@@ -1897,6 +1898,8 @@ def vid_send(cfg, req):
                         e.pix_fmt, e.time_base, e.framerate = fmt, fractions.Fraction(1, fps), fps
                         kb = int(kbps * 1.3) if pyx else kbps   # ultrafast 는 같은 속도에서 조금 거칠어 — 회선은 여유 있어 양을 늘려 메운다
                         e.bit_rate, e.gop_size, e.max_b_frames = kb * 1000, fps * 60, 0
+                        if fmt == "yuv420p":               # BT.709 로 바꿔 넣으니 꼬리표도 — 없으면 큰 창 닫을 때 칸에 남기는 그림·GDI 그리기가 BT.601 로 풀어 색이 틀어진다 (12-14)
+                            e.colorspace = e.color_primaries = e.color_trc = e.color_range = 1
                         e.options = dict(opts, maxrate=str(kb * 1000), bufsize=str(kb * 500))
                         e.open()
                         enc = e
@@ -1973,7 +1976,7 @@ def vid_send(cfg, req):
                             f.kill()
                             f = None
                     if enc.name == "libx264" and fps > 30:  # CPU 압축(바쁜 PC)은 1초 30장까지 — 기다리는 동안 들어온 것 중 최신 장을 쓴다
-                        lim_ = 15.0 if cpu_now() >= 90 else 30.0   # 절전을 풀어 게임이 CPU 를 다 쓰는 동안엔 15장으로 물러난다 (12-14 no17)
+                        lim_ = 15.0 if cpu_now() >= 97 else 30.0   # 절전을 풀어 게임이 CPU 를 다 쓰는 동안엔 15장으로 물러난다 (12-14 no17)
                         w_ = t_enc + 1 / lim_ - time.time()
                         if 0 < w_ < 0.08:
                             time.sleep(w_)
@@ -8812,6 +8815,10 @@ def run_view(cfg):
         r = min(W / fr.width, H / fr.height)
         dw, dh = max(2, int(fr.width * r)), max(2, int(fr.height * r))
         disp = ((W - dw) // 2, (H - dh) // 2, dw, dh)
+        vid["hold"] = 0.0
+        big["crop_off"] = 0.0
+        if disp != big.get("drawn"):
+            olog("TCP", "%dx%d" % (fr.width, fr.height), "창 %dx%d" % (W, H), "그린 칸", disp)
         if gpu_ok():                                       # 그래픽카드로 — CPU 로 줄이지 않고 화면 갱신에 맞춰 그린다 (리모트티와 같은 길)
             gpu["job"] = (fr, disp, big["hwnd"], W, H)
             gpu["jt"] = time.perf_counter()
@@ -8865,6 +8872,15 @@ def run_view(cfg):
             threading.Thread(target=lambda: gpu.update(ok=ensure_sdl()), daemon=True).start()
         return gpu["ok"]
 
+    def gpu_hide():
+        """TCP 그리기 창을 지금 바로 치운다 (사진으로 넘어가는 순간 빈 화면이 안 끼게)."""
+        ch = gpu.get("ch")
+        if ch:
+            try:
+                ctypes.windll.user32.ShowWindow(ctypes.c_void_p(ch), 0)
+            except Exception:
+                pass
+
     def gpu_run():
         """그래픽카드로 그리는 일꾼 — 큰 창 안에 그리기 전용 창을 하나 두고 Direct3D 로 그린다.
         CPU 로 줄이지 않고(그래픽카드가 색 바꾸기·크기 맞추기) 모니터 갱신에 맞춰 내보낸다 → 찢김·들쭉날쭉 없음.
@@ -8877,7 +8893,7 @@ def run_view(cfg):
         u, k, vp = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32"), ctypes.c_void_p
         u.CreateWindowExW.restype = vp
         u.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD] + [ctypes.c_int] * 4 + [vp] * 4
-        u.DestroyWindow.argtypes = u.IsWindow.argtypes = [vp]
+        u.DestroyWindow.argtypes = u.IsWindow.argtypes = u.IsWindowVisible.argtypes = [vp]
         u.ShowWindow.argtypes = [vp, ctypes.c_int]
         u.SetWindowPos.argtypes = [vp, vp] + [ctypes.c_int] * 4 + [ctypes.c_uint]
         u.GetWindowLongW.argtypes, u.SetWindowLongW.argtypes = [vp, ctypes.c_int], [vp, ctypes.c_int, ctypes.c_long]
@@ -8910,6 +8926,7 @@ def run_view(cfg):
             if g["par"]:
                 vid_prio(False)
             g.update(ch=None, par=None, win=None, ren=None, tex=None, tsz=None, csz=None, vis=False)
+            gpu["ch"] = None
 
         try:
             while gpu["ok"]:
@@ -8922,7 +8939,9 @@ def run_view(cfg):
                 live = bool(par and vid["live"])
                 if g["par"] and (g["par"] != par or not u.IsWindow(g["par"])):   # 큰 창이 닫히거나 바뀜
                     drop()
-                if g["vis"] and not live:                  # TCP 화면이 아님(사진으로 보는 중) — 그리기 창을 치운다
+                if g["vis"] and g["ch"] and not u.IsWindowVisible(g["ch"]):   # 다른 일꾼(gpu_hide)이 치움
+                    g.update(vis=False, lt=0.0, t0=time.perf_counter(), n=0, gap=0.0)
+                if g["vis"] and not live and time.time() >= vid.get("hold", 0.0):   # TCP 화면이 아님(사진으로 보는 중) — 그리기 창을 치운다 (넘기는 중엔 보던 화면 유지)
                     u.ShowWindow(g["ch"], 0)
                     g.update(vis=False, lt=0.0, t0=time.perf_counter(), n=0, gap=0.0)
                 if not job or job[2] != par or not u.IsWindow(par):   # 닫히는 중인 창의 장은 버린다
@@ -8936,6 +8955,7 @@ def run_view(cfg):
                     if not g["ch"]:
                         raise RuntimeError("그리기 창을 못 만듦")
                     g["par"], g["csz"] = hw, (W, H)
+                    gpu["ch"] = g["ch"]
                     g["win"] = sdl2.SDL_CreateWindowFrom(vp(g["ch"]))
                     g["ren"] = g["win"] and sdl2.SDL_CreateRenderer(g["win"], -1, sdl2.SDL_RENDERER_ACCELERATED | sdl2.SDL_RENDERER_PRESENTVSYNC)
                     if not g["ren"]:
@@ -8946,6 +8966,7 @@ def run_view(cfg):
                     log("그래픽카드로 그리기", ri.name.decode(), W, H)
                     vid_prio(True)                         # 그리는 동안 이 바둑판이 게임 27개에 밀리지 않게 (CPU·그래픽카드 순서 한 칸 위)
                 if g["csz"] != (W, H):
+                    olog("그리기 창 크기", g["csz"], "→", (W, H))
                     u.SetWindowPos(g["ch"], None, 0, 0, W, H, 0x4 | 0x10)
                     g["csz"] = (W, H)
                 if fr.format.name not in ("yuv420p", "yuvj420p"):
@@ -8964,6 +8985,7 @@ def run_view(cfg):
                 sdl2.SDL_RenderClear(g["ren"])
                 sdl2.SDL_RenderCopy(g["ren"], g["tex"], None, sdl2.SDL_Rect(*disp))
                 if live and not g["vis"]:
+                    olog("그리기 창 보임", (W, H), "그린 칸", disp)
                     u.ShowWindow(g["ch"], 4)               # SHOWNOACTIVATE
                     g["vis"] = True
                 tp = time.perf_counter()
@@ -9050,7 +9072,7 @@ def run_view(cfg):
             vid["show"] = vid_open(a["id"], int(cfg.get("vid_fps") or 60))
         vid["ngen"] += 1
         n = vid["ngen"]
-        root.after(1500, lambda: vid_neighbors(a["id"], n))   # 보는 화면이 먼저 붙은 다음에
+        root.after(600, lambda: vid_neighbors(a["id"], n))    # 보는 화면이 먼저 붙은 다음에 (1.5초 → 0.6초: 1초에 한 대씩 넘겨도 다음 PC 가 준비되게, 12-15)
 
     def vid_neighbors(aid, n):
         """보는 PC 의 앞·뒤 PC 만 미리 받기로 이어 두고 나머지는 끊는다."""
@@ -9249,6 +9271,8 @@ def run_view(cfg):
     def send_input(**ev):
         if os.environ.get("MOONVIEW_TEST_GHOST"):          # 안 보이는 점검 중엔 조작을 절대 안 보냄
             return
+        if ev.get("t") in ("d", "w") and time.time() < vid.get("hold", 0.0):   # 넘기는 중 — 화면은 아직 앞 PC 라 누르기는 버림
+            return
         s = st["sock"]
         if s and big["win"] and big["ctl"]:
             ev["id"] = big["aid"]
@@ -9349,8 +9373,15 @@ def run_view(cfg):
             return False, "%s — 이 PC 는 옛 버전이라 조작이 안 됩니다 (그 PC 에서 업데이트 한 줄 실행)" % a["name"], "#ff8080"
         return True, "%s — 바로 조작할 수 있습니다 (창 제목줄을 두 번 누르면 더 크게)" % a["name"], "#ffd34d"
 
+    def olog(*a):
+        """[진단 12-14] 열기·넘기기 뒤 3초 동안 무엇을 어떤 크기로 그렸나 — '줄었다가 쫙 펴진다' 원인 찾기."""
+        t0 = big.get("olog_t") or 0
+        if time.time() - t0 < 3:
+            log("열기 그림 +%.2f초" % (time.time() - t0), *a)
+
     def big_switch(a):
         """열려 있는 큰 창에서 다른 PC 로 바로 넘어간다 — 창을 새로 만들지 않아 끌어오는 느낌이 없다."""
+        big["olog_t"] = time.time()
         release_all()
         last_to_tile()
         ctl, txt, fg = big_caption(a)
@@ -9368,6 +9399,11 @@ def run_view(cfg):
         big["lbl"].configure(cursor="")
         big.update(aid=a["id"], name=a["name"], pid=None, seen=0.0, got_big=False, last_th=first, ctl=ctl,
                    crop=False, txt=txt, last_im=None, drawn=None, req=0, vid_on=False, vid_retry=0.0)
+        vid["hold"] = 0.0
+        if vid["live"] and vid_ok(a) and gpu_ok():         # 넘길 때 흐린 작은 그림(480x270)을 늘려 보이지 않고, 선명한 새 화면이 올 때까지 보던 화면 그대로 (12-15 사용자)
+            vid["hold"] = time.time() + 1.5
+            aid_ = a["id"]
+            root.after(1550, lambda: big.get("aid") == aid_ and not vid["live"] and paint(True))   # 1.5초 안에 안 오면 그때 작은 그림
         if vid_ok(a):
             vid_start(a)                                   # 미리 받아 둔 앞·뒤 PC 면 바로 선명하게
         else:
@@ -9378,6 +9414,7 @@ def run_view(cfg):
         big["lbl"].focus_force()
 
     def big_open(a):
+        big["olog_t"] = time.time()
         if big["win"] and big["aid"] == a["id"]:           # 이미 열려 있으면 앞으로만
             big["win"].deiconify()
             big["win"].lift()
@@ -9393,10 +9430,24 @@ def run_view(cfg):
             sp = None
         if sp is not None:                                 # 닫을 때 숨겨 둔 큰 창을 다시 쓴다 — 새로 만들지 않아 바로 뜬다
             big["win"] = sp
+            try:                                           # 다 갖출 때까지 투명 — 숨겼다 다시 보이면 Tk 가 옛 크기(2048x1152)로 먼저 띄웠다가
+                sp.attributes("-alpha", 0.0)               # 모니터 전체로 늘려 '줄었다가 쫙 펴지는' 느낌이었다 (12-15 기록: +0.07초에 2048x1152 → 2560x1440)
+            except Exception:
+                pass
             big_switch(a)
-            if not big.get("full"):
-                big_full(sp, True)                         # 열 때는 언제나 모니터 전체 (12-12 사용자 지시)
+            big_full(sp, True)                             # 열 때는 언제나 모니터 전체 (12-12 사용자 지시)
             sp.deiconify()
+            big_full(sp, True)                             # 보인 다음 한 번 더 — Tk 가 기억하던 크기로 되돌린 것을 덮는다
+            try:
+                sp.update_idletasks()
+                sp.update()
+            except Exception:
+                pass
+            paint(True)
+            try:
+                sp.attributes("-alpha", 0.0 if os.environ.get("MOONVIEW_TEST_GHOST") else 1.0)
+            except Exception:
+                pass
             sp.lift()
             big_unlayer(sp)
             try:
@@ -9539,6 +9590,7 @@ def run_view(cfg):
 
         def on_size(e):
             if (e.width, e.height) != (big["W"], big["H"]) and e.width > 20 and e.height > 20:
+                olog("창 크기 바뀜", "%dx%d → %dx%d" % (big["W"], big["H"], e.width, e.height))
                 big["W"], big["H"] = e.width, e.height
                 want_size()
                 paint(True)
@@ -9588,6 +9640,8 @@ def run_view(cfg):
         if not big["win"]:
             return
         big["crop"] = not big["crop"]
+        big["olog_t"] = time.time()
+        olog("클라 하나만" if big["crop"] else "전체 화면으로")
         release_all()
         if big["crop"]:
             big["zbtn"].configure(text="🖥 전체 화면", bg="#3a3d44")
@@ -9597,12 +9651,33 @@ def run_view(cfg):
             big["zbtn"].configure(text="🔍 클라 하나만", bg="#1f6feb")
             big["cap"].configure(text=big["txt"])
         big["req"] = 0
+        # 12-15 사용자 '확대하면 넓어졌다 줄어들고, 줄이면 줄었다 늘어난다' — 바뀌는 동안 옛 사진·온 화면 사진이 한 번씩 끼어 보였다.
+        # 이제 바뀌는 동안은 지금 화면을 그대로 두고, 새 모양의 첫 장이 오면 그때 한 번에 바꾼다.
+        stm = vid.get("show")
+        fr = stm and stm.get("last")
         if big["crop"]:                                    # 클라 하나만은 예전 사진 방식으로 (TCP 화면은 화면 전체)
+            big["full_ar"] = (fr.width / fr.height) if fr is not None else 16 / 9
+            big["last_im"] = None                          # 옛 사진(열 때의 작은 그림 등)이 끼지 않게
+            if vid["live"] and gpu_ok():
+                vid["hold"] = time.time() + 1.5            # 클라 하나 첫 장이 올 때까지 TCP 화면 그대로
+                root.after(1550, lambda: paint(True))
             vid_stop()
             big["vid_on"], big["vid_retry"] = False, 0.0
+            want_size(now=True)
         else:
             big["vid_retry"] = time.time()                 # 전체로 돌아오면 TCP 화면 다시
-        want_size(now=True)
+            with lock:
+                a_ = next((x for x in st["agents"] if x["id"] == big["aid"]), None)
+            if a_ and vid_ok(a_) and gpu_ok():             # TCP 화면 첫 장이 올 때까지 클라 하나 사진 그대로 (온 화면 사진을 거치지 않음)
+                big["crop_off"] = time.time() + 2.0
+                send_focus(big["aid"], 0)
+                def fb():                                  # 2초 안에 TCP 화면이 안 오면 사진으로
+                    big["crop_off"] = 0.0
+                    if big["win"] and not vid["live"] and not big["crop"]:
+                        want_size(now=True)
+                root.after(2050, fb)
+            else:
+                want_size(now=True)
 
     def want_size(now=False):
         """창 크기에 딱 맞는 폭으로 보내 달라고 한다 (보는 쪽에서 다시 줄이지 않아도 되게)."""
@@ -9652,7 +9727,7 @@ def run_view(cfg):
             u.ReleaseDC(hwnd, dc)
 
     def paint(clear=False):
-        if vid["live"]:                                    # TCP 화면이 그리는 중 — 사진으로 덮지 않는다
+        if vid["live"] or time.time() < vid.get("hold", 0.0):   # TCP 화면이 그리는 중 · 넘기는 중(보던 화면 유지) — 사진으로 덮지 않는다
             return
         im = big.get("last_im") if big["win"] else None
         if im is None:
@@ -9660,6 +9735,8 @@ def run_view(cfg):
         r = min(big["W"] / im.width, big["H"] / im.height)
         dw, dh = max(1, int(im.width * r)), max(1, int(im.height * r))
         disp = ((big["W"] - dw) // 2, (big["H"] - dh) // 2, dw, dh)
+        if disp != big["drawn"]:
+            olog("사진", "%dx%d" % (im.width, im.height), "창 %dx%d" % (big["W"], big["H"]), "그린 칸", disp)
         clear = clear or disp != big["drawn"]
         big["disp"] = big["drawn"] = disp
         try:
@@ -9669,8 +9746,16 @@ def run_view(cfg):
 
     def big_show(jpg):
         try:
+            if time.time() < big.get("crop_off", 0.0):     # 클라 하나 → 전체: TCP 화면 첫 장까지 사진은 안 그림
+                return
             im = Image.open(io.BytesIO(jpg))
             ar = im.width / im.height
+            if time.time() < vid.get("hold", 0.0) and big.get("crop"):   # 전체 → 클라 하나: 아직 잘리지 않은(온 화면) 사진은 건너뛴다
+                if abs(ar - big.get("full_ar", 16 / 9)) < 0.03:
+                    return
+                vid["hold"] = 0.0
+                gpu_hide()                                 # TCP 그리기 창을 바로 치우고 이 사진을 그린다 (빈 화면 없이)
+                big["drawn"] = None
             if abs(ar - big["ar"]) > 0.01:
                 big["ar"] = ar
                 want_size()

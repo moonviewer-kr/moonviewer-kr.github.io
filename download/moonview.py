@@ -78,7 +78,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.122"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.123"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -5084,8 +5084,7 @@ def run_view(cfg):
     def tb_window():
         import ctypes
         w = tk.Toplevel(root, bg="#000")
-        w.overrideredirect(True)
-        w.attributes("-topmost", True)
+        w.overrideredirect(True)                           # 맨 위 고정 안 함 — 1:1 창 바로 위에만 둔다 (tb_z, 12-14)
         w.geometry("1x1+-3000+-3000")
         w.update_idletasks()
         u = ctypes.windll.user32
@@ -5223,6 +5222,30 @@ def run_view(cfg):
             tb_draw(int(255 * n / 6))
             root.after(16, lambda: tb_fade(n + 1))
 
+    def tb_z(target):
+        """띠를 1:1 창(target) 바로 위 층에 놓는다. 1:1 창이 맨 위 창이면 띠도 맨 위, 아니면 보통 층에서 그 창 바로 위.
+        다른 창이 1:1 창을 덮으면 띠도 같이 덮인다."""
+        import ctypes
+        u = ctypes.windll.user32
+        u.GetWindow.restype = ctypes.c_void_p
+        h = tb["win"]._tb_hwnd
+        fl = 0x0001 | 0x0002 | 0x0010 | 0x0200             # NOSIZE·NOMOVE·NOACTIVATE·NOOWNERZORDER
+        try:
+            tgt_top = u.GetWindowLongW(ctypes.c_void_p(target), -20) & 0x8
+            me_top = u.GetWindowLongW(ctypes.c_void_p(h), -20) & 0x8
+            prev = u.GetWindow(ctypes.c_void_p(target), 3) or 0   # 1:1 창 바로 위 창
+            if prev == h and bool(me_top) == bool(tgt_top):
+                return                                     # 이미 제자리
+            if tgt_top:
+                after = -1                                 # 1:1 창이 맨 위 창(전체 화면 등) → 띠도 맨 위
+            elif not prev or u.GetWindowLongW(ctypes.c_void_p(prev), -20) & 0x8:
+                after = -2                                 # 1:1 창이 보통 층 맨 앞 → 띠는 보통 층 맨 앞(맨 위 고정은 풀림)
+            else:
+                after = prev                               # 그 사이 → 바로 위 창 밑 = 1:1 창 바로 위
+            u.SetWindowPos(ctypes.c_void_p(h), ctypes.c_void_p(after), 0, 0, 0, 0, fl)
+        except Exception as e:
+            log("단추 띠 층 맞추기 실패", repr(e)[:120])
+
     def tb_tick():
         """맨 앞이 1:1 창(일반 창 · 바둑판이 띄운 Moonlight)이면 그 창 위 가운데에 띠를, 아니면 숨긴다."""
         import ctypes
@@ -5267,9 +5290,8 @@ def run_view(cfg):
             tb_hide()
             return
         tb["last"] = (target, ctx, aid)
-        if tb["shown"] and now - tb.get("top_t", 0) > 0.3:   # 다른 맨 위 창(전체 화면 큰 창 등)에 가려지지 않게 늘 맨 위로 다시
-            tb["top_t"] = now
-            u.SetWindowPos(ctypes.c_void_p(tb["win"]._tb_hwnd), ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200)
+        if tb["shown"]:                                    # 띠는 1:1 창 바로 위 — 다른 창이 앞에 오면 띠도 같이 뒤로 (12-14 사용자 요청)
+            tb_z(target)
         u.GetWindowRect(target, ctypes.byref(r))
         with lock:
             a = next((x for x in st["agents"] if x["id"] == aid), None)
@@ -5314,7 +5336,7 @@ def run_view(cfg):
             tb["shown"] = (x, y)
             if first:                                      # 흐려졌다 나타나기(6번 다시 그림)는 바쁠 때 느려 보여서 바로 (12-13)
                 tb_draw(255)
-                tb["win"].attributes("-topmost", True)
+                tb_z(target)
             else:
                 tb_draw()
                 tb_tip(None)

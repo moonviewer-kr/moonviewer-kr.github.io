@@ -78,7 +78,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.121"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.122"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -229,6 +229,7 @@ class Hub:
         self.stats = {}                                    # 수신 PC 별 CPU·램 등 ([메인 리스트])
         self.mon = {"ms": int(cfg.get("mon_ms") or 0), "q": int(cfg.get("mon_q") or 0)}
         self.vpend, self.vids = {}, {}
+        self.vaddrs = set()                                # 붙었던 바둑판 주소 (Tailscale 만료 끄기 대상)
         self.fflock, self.ffsem = threading.Lock(), threading.Semaphore(3)   # ffmpeg 나눠 주기 — 한 번에 3대까지                     # TCP 화면: 수신 PC 가 붙기를 기다리는 바둑판 / PC 별 보는 수
 
     def mon_payload(self):
@@ -245,6 +246,7 @@ class Hub:
         s.listen(64)
         log("중계 시작", self.cfg["bind"], self.cfg["port"], VERSION)
         threading.Thread(target=self.site_loop, daemon=True).start()
+        threading.Thread(target=self.ts_expiry_loop, daemon=True).start()
         while True:
             c, addr = s.accept()
             threading.Thread(target=self.handle, args=(c, addr), daemon=True).start()
@@ -578,6 +580,54 @@ class Hub:
                 log("옛 버전 PC 업데이트 실패", repr(e)[:160])
             time.sleep(1800 + random.random() * 600)
 
+    def ts_expiry_loop(self):
+        """메인 PC 설치 때 받아 둔 Tailscale 키(cfg ts_api — 이 PC·이 윈도우 계정에서만 풀림)로
+        문뷰에 붙은 PC 들의 Tailscale 로그인 만료(180일)를 끈다. 문뷰와 상관없는 기기는 건드리지 않는다.
+        키가 만료되면(최대 90일) 멈춘다 — 그 뒤에 붙는 PC 는 Tailscale 관리 화면에서 직접 끈다."""
+        import urllib.request, urllib.error
+        enc = self.cfg.get("ts_api")
+        if not enc:
+            return
+        try:
+            tok = dpapi(base64.b64decode(enc), False).decode("ascii").strip()
+        except Exception as e:
+            log("Tailscale 키 풀기 실패", repr(e)[:120])
+            return
+        api = "https://api.tailscale.com/api/v2/"
+        hdr = {"Authorization": "Basic " + base64.b64encode((tok + ":").encode("ascii")).decode("ascii"),   # 공식 클라이언트와 같은 방식
+               "User-Agent": "MoonViewer/" + VERSION}
+        done = set()
+        time.sleep(30)
+        while True:
+            wait = 600
+            try:
+                with self.lock:
+                    mine = {a.get("addr") for a in self.agents.values() if a.get("addr")} | set(self.vaddrs)
+                mine.add(tailscale_ip())
+                mine.discard("")
+                req = urllib.request.Request(api + "tailnet/-/devices", headers=hdr)
+                devs = json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8")).get("devices") or []
+                for d in devs:
+                    if d.get("keyExpiryDisabled") or d.get("id") in done or not mine & set(d.get("addresses") or []):
+                        continue
+                    req = urllib.request.Request(api + "device/%s/key" % d["id"], method="POST",
+                                                 data=json.dumps({"keyExpiryDisabled": True}).encode("utf-8"),
+                                                 headers=dict(hdr, **{"Content-Type": "application/json"}))
+                    urllib.request.urlopen(req, timeout=30).read()
+                    done.add(d["id"])
+                    log("Tailscale 만료 끔", d.get("hostname") or d.get("name") or d["id"])
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403):
+                    log("Tailscale 키가 만료됨 — 이제 새로 붙는 PC 의 만료는 Tailscale 관리 화면에서 직접 끄세요"
+                        " (메인 PC 설치를 다시 하면 새 키를 넣을 수 있음)")
+                    return
+                log("Tailscale 만료 끄기 실패", e.code)
+                wait = 1800
+            except Exception as e:
+                log("Tailscale 만료 끄기 실패", repr(e)[:120])
+                wait = 1800
+            time.sleep(wait)
+
     def site_check(self):
         import urllib.request, hashlib, subprocess
         base = self.cfg.get("site_url") or SITE_URL
@@ -626,6 +676,8 @@ class Hub:
             self.viewers.append(v)
             thumbs = [(k, a["thumb"]) for k, a in self.agents.items() if a.get("thumb")]
         log("보는 쪽 붙음", addr[0], "바둑판 버전", ver)
+        with self.lock:
+            self.vaddrs.add(addr[0])
         v.offer("_list", T_LIST, self.list_payload())
         v.offer("_stat", T_STAT, self.stat_payload())
         v.offer("_mon", T_MON, self.mon_payload())

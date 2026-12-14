@@ -79,7 +79,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.132"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.133"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -3908,6 +3908,7 @@ class MoonKeys:
         import collections
         self.hk, self.off, self.held, self.q = {}, False, set(), collections.deque()
         self.board, self.bq = 0, collections.deque()      # 바둑판 창 · 바둑판 위에서 누른 '열기' 키 (` = 바둑판 최소화)
+        self.close_t, self.up_cb = 0.0, None              # 키로 1:1 창을 닫은 시각 (` 두 번 = 닫고 바둑판 내리기) · 키를 뗄 때 알릴 곳
         self.set(hk, off)
 
     def set(self, hk, off=False):
@@ -4016,6 +4017,11 @@ class MoonKeys:
     def on_key(self, vk, down, in_front):
         """True 면 그 키를 먹는다 (Moonlight 로 안 간다)."""
         if not down:
+            if self.up_cb:                                 # 진짜로 뗀 것을 바둑판에 — 1:1 창이 닫히며 그 창이 '뗌'을 못 받아 다음 ` 가 무시되던 것 (12-14)
+                try:
+                    self.up_cb(vk)
+                except Exception:
+                    pass
             if vk in self.held:
                 self.held.discard(vk)
                 return True
@@ -4029,11 +4035,22 @@ class MoonKeys:
             self.held.add(vk)
             self.q.append(acts)
             return True
-        if acts and "open" in acts and self.over_board():  # 마우스가 (보이는) 바둑판 위 — 바둑판이 앞 창이 아니어도 최소화
+        if acts and "open" in acts and (self.over_board() or self.just_closed()):   # 마우스가 (보이는) 바둑판 위, 또는 방금 ` 로 1:1 창을 닫음 — 바둑판 최소화
             self.held.add(vk)
             self.bq.append(1)
             return True
         return False
+
+    def just_closed(self):
+        """방금(1.5초 안) 키로 1:1 창을 닫았고 바둑판이 떠 있음 — ` 두 번이면 마우스가 다른 모니터에 있어도 바둑판까지 내린다
+        (12-14 회사 모니터 2개: 큰 창을 닫으면 마우스가 바둑판 밖이라 두 번째 ` 가 먹지 않았다)."""
+        import ctypes
+        if not self.board or time.time() - self.close_t > 1.5:
+            return False
+        try:
+            return not ctypes.windll.user32.IsIconic(ctypes.c_void_p(self.board))
+        except Exception:
+            return False
 
     def over_board(self):
         import ctypes
@@ -4537,6 +4554,7 @@ def run_view(cfg):
         pass
     hk = hk_load(cfg)
     mk = MoonKeys(hk, bool(cfg.get("hotkeys_off")))
+    mk.up_cb = lambda vk: hot_held.discard(vk)
     mk.start()
     if int(cfg.get("smooth_kbps") or 0) == 10000 and not cfg.get("kbps_1211"):
         # 10Mb 는 큰 사진·숨긴 연결이 같이 올라가던 때 낮춘 값 — 그 원인을 고친 지금은 너무 낮아 화면이 크게 바뀔 때(클라 확대 등) 흐렸다 선명해짐
@@ -5545,7 +5563,7 @@ def run_view(cfg):
                 pass
         return ok
 
-    def hot(acts, ctx):
+    def hot(acts, ctx, key=False):
         """단축키 하나 처리. ctx: board(바둑판) · big(1:1 일반 창) · moon(1:1 Moonlight 화면)."""
         order = ["open", "prev", "next", "first", "file"] if ctx == "board" else \
             ["close", "prev", "next", "first", "max", "zoom", "mouse", "minimize", "file"]
@@ -5585,6 +5603,8 @@ def run_view(cfg):
                 if ctx == "moon" and mpid and opened.get(next((x.get("addr") for x in ordered() if x["id"] == t), "")) != mpid:
                     root.after(30, lambda: None if zw["wait"] else moon_hide(mpid))   # 새 화면이 앞에 뜬 다음 앞 화면을 내린다 (새 화면을 기다리는 중이면 그대로 두어 빈 화면이 안 보이게 — 새 화면이 뜰 때 치움)
         elif act == "close":
+            if key:
+                mk.close_t = time.time()
             if ctx == "big":
                 big_close()
             elif mpid:
@@ -8227,7 +8247,7 @@ def run_view(cfg):
                 acts = hk_find(hk, e.keycode, cur_mods())
                 if acts:                                   # [환경 설정] 단축키 — 그 PC 로 안 보내고 여기서 처리
                     hot_held.add(e.keycode)
-                    root.after(0, lambda: hot(acts, "big"))
+                    root.after(0, lambda: hot(acts, "big", True))
                     return "break"
             vk = e.keycode & 0xFF
             if vk:
@@ -8540,7 +8560,7 @@ def run_view(cfg):
             except Exception:
                 pass
         while mk.q:                                        # Moonlight 화면에서 누른 단축키
-            hot(mk.q.popleft(), "moon")
+            hot(mk.q.popleft(), "moon", True)
         while tap.q:                                       # [메인 복사] 켜졌을 때 누른 클릭
             try:
                 ev = tap.q.popleft()

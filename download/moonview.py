@@ -79,7 +79,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.130"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.131"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -114,6 +114,16 @@ def file_version(code):
     import re
     m = re.search(rb'^VERSION = "([0-9.]+)"', code, re.M)
     return m.group(1).decode("ascii") if m else None
+def ver_disp(v):
+    """화면에 보일 버전 — 20261210.130 → 1.30 (끝 번호가 100 넘으면 1.xx, 200 넘으면 2.xx — 12-14 사용자).
+    업데이트 비교는 원래 번호(ver_tuple) 그대로라 이 표시는 화면에서만."""
+    try:
+        n = int(str(v).rsplit(".", 1)[-1])
+        return "%d.%02d" % (n // 100, n % 100)
+    except Exception:
+        return str(v)
+
+
 ROLE = "?"
 
 
@@ -3148,7 +3158,7 @@ def check_run(cfg, fix, say):
     """'문뷰 점검' 본체 — 이 PC 의 연결을 차례로 보고, fix(관리자)면 고칠 수 있는 건 고친다.
     say(상태, 글): 상태 ok · fix(고침) · bad(직접 해야 함) · info. 연결 암호는 절대 글에 넣지 않는다."""
     import subprocess, winreg
-    say("info", "문뷰 %s · PC 이름 %s · %s" % (VERSION, socket.gethostname(), time.strftime("%Y-%m-%d %H:%M")))
+    say("info", "문뷰 %s · PC 이름 %s · %s" % (ver_disp(VERSION), socket.gethostname(), time.strftime("%Y-%m-%d %H:%M")))
     if not fix:
         say("bad", "관리자 [예] 를 안 눌러서 살펴보기만 합니다 (고치기는 못 함) — 아이콘을 다시 눌러 [예]")
     run = {}
@@ -4986,7 +4996,7 @@ def run_view(cfg):
         if r.get("err"):
             messagebox.showerror("모두 업데이트", r["err"], parent=root)
             return
-        lines = ["새 버전 %s" % r.get("ver", ""), "",
+        lines = ["새 버전 %s" % ver_disp(r.get("ver", "")), "",
                  "보냄 (몇 초 뒤 다시 붙음): %d대" % len(r["sent"]),
                  "이미 최신: %d대" % len(r["same"]),
                  "옛 버전이라 못 받음: %d대" % len(r["old"])]
@@ -5002,7 +5012,7 @@ def run_view(cfg):
               padx=10, command=pair_dialog).pack(side="right", padx=4, pady=2)
     tk.Button(bar, text="⚙ 환경 설정", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
               padx=10, command=lambda: settings_dialog("hot")).pack(side="right", padx=4, pady=2)
-    tk.Label(bar, text="버전 ." + VERSION.rsplit(".", 1)[-1], font=("맑은 고딕", 10), bg=bar.cget("bg"),
+    tk.Label(bar, text="버전 " + ver_disp(VERSION), font=("맑은 고딕", 10), bg=bar.cget("bg"),
              fg="#9aa0a6").pack(side="right", padx=(4, 0), pady=2)   # 환경 설정 왼쪽에 버전 끝자리 (최신인지 보기 쉽게)
     status.pack(side="left", fill="x", expand=True)
 
@@ -5209,7 +5219,7 @@ def run_view(cfg):
                     "%d%% / %dGB" % (x["ram"], x.get("ram_gb", 0)) if "ram" in x else "",
                     ("%d * %d" % tuple(res) + (" (%d%%)" % x["scale"] if x.get("scale", 100) != 100 else "")) if res else "",
                     uptime_txt(int(x["up"])) if "up" in x else "",
-                    a.get("ver", ""), "접속" if a["online"] else "끊김")
+                    ver_disp(a.get("ver", "")) if a.get("ver") else "", "접속" if a["online"] else "끊김")
             keep.add(a["id"])
             tags = ("need",) if need else (() if a["online"] else ("off",))
             if ltv.exists(a["id"]):

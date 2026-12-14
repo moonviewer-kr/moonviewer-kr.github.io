@@ -80,7 +80,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.159"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.160"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -386,7 +386,7 @@ class Hub:
                      online=True, sock=c, addr=str(h.get("addr") or "")[:64], ver=str(h.get("ver") or "")[:20])
             a["orig"] = (a["no"], a["name"])               # 그 PC 가 설치 때 정한 번호·이름
             self.apply_ren(aid, a)
-        log("수신 붙음", aid, a["name"], addr[0], *(["알림: " + str(h["sq"])[:40]] if h.get("sq") else []))
+        log("수신 붙음", aid, a["name"], addr[0], *(["알림: " + str(h["sq"])[:90]] if h.get("sq") else []))
         self.push_list()
         self.tell_focus(aid)                               # 다시 붙었는데 누가 크게 보고 있었으면 이어서
         if self.mon["ms"] or self.mon["q"]:                # 바둑판에서 정한 새로고침 주기·화질
@@ -2939,6 +2939,24 @@ def sunshine_off(cfg):
     return ("끔 " if cfg.get("sun_off", True) else "다시 켬 ") + (r.stdout or "").strip()[:80]
 
 
+def minmax_anim(cfg):
+    """게임 PC 의 '창 최대화·최소화 움직임'을 끈다 — 1:1 에서 리니지 창을 키우고 줄일 때 늘어났다 줄었다 하며 보였다 (12-15 사용자).
+    이 사용자 설정만 바꾼다 (게임은 안 건드림). moonview.json 에 "win_anim": true 면 다시 켠다."""
+    import ctypes
+
+    class AI(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_uint), ("iMinAnimate", ctypes.c_int)]
+    u = ctypes.windll.user32
+    ai = AI(ctypes.sizeof(AI), 0)
+    u.SystemParametersInfoW(0x0048, ai.cbSize, ctypes.byref(ai), 0)          # SPI_GETANIMATION
+    want = 1 if cfg.get("win_anim", False) else 0
+    if ai.iMinAnimate == want:
+        return "창 움직임 %s 그대로" % ("켜짐" if want else "꺼짐")
+    ai.iMinAnimate = want
+    ok = u.SystemParametersInfoW(0x0049, ai.cbSize, ctypes.byref(ai), 3)    # SPI_SETANIMATION · 저장하고 알림
+    return "창 움직임 %s%s" % ("켬" if want else "끔", "" if ok else " 실패")
+
+
 def sunshine_quiet():
     """게임 PC 오른쪽 아래 Sunshine '연결됨' 알림을 끈다 — 고화질이 붙을 때마다 떠서 클릭을 가리고 끊겨 보인다.
     Sunshine 설정 system_tray = disabled (트레이 아이콘·데스크톱 알림 끔). 설정 파일은 관리자만 고칠 수 있다."""
@@ -4068,6 +4086,11 @@ def run_agent(cfg):
             SUN_QUIET[0] += " · 알림 " + sunshine_quiet()
     except Exception as e:
         SUN_QUIET[0] = "오류 %r" % e
+    if not is_system():
+        try:
+            SUN_QUIET[0] += " · " + minmax_anim(cfg)
+        except Exception as e:
+            SUN_QUIET[0] += " · 창 움직임 오류 %r" % e
     log("Sunshine", SUN_QUIET[0])
     def pace():
         try:

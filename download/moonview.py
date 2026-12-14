@@ -79,7 +79,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.133"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.134"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -1279,6 +1279,262 @@ def ff_never_add(enc):
         pass
 
 
+# ───────────────────────── UDP 화면 (파섹처럼) ─────────────────────────
+# 게임 PC → 바둑판으로 영상 조각을 바로(Tailscale 직접 길) 보낸다. 중계 PC 는 시작 약속만 이어 주고 영상은 안 거친다.
+# TCP 는 조각 하나가 빠지면 뒤 화면을 전부 세우고 기다리지만, 여기선 빠진 조각만 다시 달라고 하고(0.05초마다),
+# 0.35초 안에 못 받으면 그 장을 버리고 새 키 장을 받는다. UDP 길이 안 열리면(방화벽 등) 지금처럼 TCP 로 그대로.
+# 소켓은 bind 하지 않고 connect 만 한다 — 상대에게 먼저 보내 놓아야 방화벽이 답을 들여보내고, 방화벽 허락 창도 안 뜬다.
+VU_H = struct.Struct("!2s8sBIHHB")      # 표시 'MV' · 열쇠 · 종류 · 장 번호 · 조각 번호 · 조각 수 · 키 장
+VU_CH = 1100                             # 조각 크기 — Tailscale 한 덩이(1280) 안에 들어가게
+VU_HELLO, VU_DATA, VU_NACK, VU_ACK, VU_IDR = 0, 1, 2, 3, 4
+
+
+def h264_key(b):
+    """H.264 한 장이 키 장(SPS·IDR 로 시작)인지 — 앞 400바이트만 본다."""
+    i = b.find(b"\x00\x00\x01", 0, 400)
+    while 0 <= i < 400 and i + 3 < len(b):
+        t = b[i + 3] & 0x1F
+        if t in (5, 7):
+            return 1
+        if t == 1:
+            return 0
+        i = b.find(b"\x00\x00\x01", i + 3, 400)
+    return 0
+
+
+class VUSend:
+    """게임 PC 쪽: 한 장을 조각내 보내고, 최근 120장을 들고 있다가 다시 달라는 조각을 보낸다."""
+
+    def __init__(self, ip, port, tok):
+        import collections
+        self.tok, self.lock = tok, threading.Lock()
+        self.u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.u.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
+        self.u.connect((ip, int(port)))
+        self.port = self.u.getsockname()[1]
+        self.ok = self.on = self.dead = self.idr = False
+        self.seq, self.ring = 0, collections.OrderedDict()
+        self.st = {"nack": 0, "re": 0, "idr": 0}
+        threading.Thread(target=self._rx, daemon=True).start()
+        threading.Thread(target=self._hello, daemon=True).start()
+
+    def _pk(self, kind, seq=0, i=0, n=0, k=0, data=b""):
+        return VU_H.pack(b"MV", self.tok, kind, seq, i, n, k) + data
+
+    def _tx(self, b):
+        try:
+            self.u.send(b)
+        except OSError:
+            pass
+
+    def _hello(self):
+        t0 = time.time()
+        while not self.ok and not self.dead and time.time() - t0 < 6:
+            self._tx(self._pk(VU_HELLO))
+            time.sleep(0.1)
+        while self.ok and not self.dead:                   # 길이 열린 뒤엔 1초마다 — 바뀐 장만 보내는 PC 는 한참 조용할 수 있다
+            time.sleep(1.0)
+            self._tx(self._pk(VU_HELLO))
+
+    def _rx(self):
+        self.u.settimeout(1)
+        while not self.dead:
+            try:
+                b = self.u.recv(65536)
+            except socket.timeout:
+                continue
+            except ConnectionResetError:                   # 아직 상대가 안 열렸을 때 오는 '닿지 않음' — 무시
+                continue
+            except OSError:
+                break
+            if len(b) < VU_H.size:
+                continue
+            mg, tk, kind, seq, i, n, k = VU_H.unpack_from(b)
+            if mg != b"MV" or tk != self.tok:
+                continue
+            if kind == VU_HELLO:
+                self._tx(self._pk(VU_ACK))
+            elif kind == VU_ACK:
+                self.ok = True
+            elif kind == VU_NACK:
+                self.st["nack"] += 1
+                with self.lock:
+                    fr = self.ring.get(seq)
+                if fr:
+                    m = (len(b) - VU_H.size) // 2
+                    idx = struct.unpack_from("!%dH" % m, b, VU_H.size) if m else range(len(fr))
+                    for j in idx:
+                        if j < len(fr):
+                            self._tx(fr[j])
+                            self.st["re"] += 1
+            elif kind == VU_IDR:
+                self.idr = True
+                self.st["idr"] += 1
+
+    def send(self, data, key):
+        with self.lock:
+            seq = self.seq
+            self.seq += 1
+            n = max(1, (len(data) + VU_CH - 1) // VU_CH)
+            pk = [self._pk(VU_DATA, seq, j, n, key, data[j * VU_CH:(j + 1) * VU_CH]) for j in range(n)]
+            self.ring[seq] = pk
+            while len(self.ring) > 120:
+                self.ring.popitem(last=False)
+        for p in pk:
+            self._tx(p)
+
+    def close(self):
+        self.dead = True
+        try:
+            self.u.close()
+        except Exception:
+            pass
+
+
+class VURecv:
+    """바둑판 쪽: 조각을 모아 순서대로 한 장씩 out() 으로 넘긴다. 빠진 조각은 다시 달라고, 늦으면 버리고 키 장을 기다린다."""
+    RTO, GIVEUP, KEYWAIT = 0.05, 0.35, 2.0
+
+    def __init__(self, aip, tok, out):
+        self.aip, self.tok, self.out = aip, tok, out
+        self.u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.u.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 << 20)
+        self.u.connect((aip, 9))                           # 아직 상대 칸을 몰라 아무 데나 — 내 칸 번호·내 주소를 정하려고 (bind 안 함)
+        self.ip, self.port = self.u.getsockname()[:2]
+        self.lock = threading.Lock()
+        self.fr, self.nt = {}, {}                          # 장 번호 → [조각 수, {번호: 조각}, 키 장] · 마지막으로 다시 달라고 한 때
+        self.next, self.maxs, self.block, self.need_key = None, -1, None, 0.0
+        self.got = self.dead = False
+        self.last_rx, self.idr_t = 0.0, 0.0
+        self.st = {"nack": 0, "lost": 0, "pk": 0}
+
+    def _pk(self, kind, seq=0, data=b""):
+        return VU_H.pack(b"MV", self.tok, kind, seq, 0, 0, 0) + data
+
+    def _tx(self, b):
+        try:
+            self.u.send(b)
+        except OSError:
+            pass
+
+    def peer(self, aport):
+        """게임 PC 의 UDP 칸 번호를 받음 — 그쪽으로 인사를 보내 길을 연다."""
+        self.u.connect((self.aip, int(aport)))
+        threading.Thread(target=self._rx, daemon=True).start()
+        threading.Thread(target=self._hello, daemon=True).start()
+
+    def _hello(self):
+        t0 = time.time()
+        while not self.got and not self.dead and time.time() - t0 < 6:
+            self._tx(self._pk(VU_HELLO))
+            time.sleep(0.1)
+
+    def start_at(self, seq):
+        """TCP 로 'UDP 시작' 표시가 옴 — 이 번호부터 UDP 로 온 장을 넘긴다 (그 앞 장들은 TCP 로 이미 넘어감)."""
+        with self.lock:
+            self.next = int(seq)
+            for s in [s for s in self.fr if s < self.next]:
+                self.fr.pop(s, None)
+
+    def _rx(self):
+        self.u.settimeout(0.01)
+        while not self.dead:
+            try:
+                b = self.u.recv(65536)
+            except socket.timeout:
+                b = None
+            except ConnectionResetError:
+                b = None
+            except OSError:
+                break
+            now = time.time()
+            if b and len(b) >= VU_H.size:
+                mg, tk, kind, seq, i, n, k = VU_H.unpack_from(b)
+                if mg == b"MV" and tk == self.tok:
+                    self.last_rx = now
+                    if kind == VU_HELLO:
+                        self.got = True
+                        self._tx(self._pk(VU_ACK))
+                    elif kind == VU_ACK:
+                        self.got = True
+                    elif kind == VU_DATA and n:
+                        self.got = True
+                        self.st["pk"] += 1
+                        with self.lock:
+                            if self.next is None or seq >= self.next:
+                                f = self.fr.get(seq)
+                                if f is None:
+                                    f = self.fr[seq] = [n, {}, k]
+                                f[1][i] = b[VU_H.size:]
+                                self.maxs = max(self.maxs, seq)
+            try:
+                self._tend(now)
+            except Exception as e:
+                log("UDP 화면 받기 오류", repr(e)[:120])
+
+    def _tend(self, now):
+        outs = []
+        with self.lock:
+            if self.next is None:                          # 아직 TCP 로 받는 중 — 너무 쌓이면 옛 것 버림
+                if len(self.fr) > 300:
+                    for s in sorted(self.fr)[:100]:
+                        self.fr.pop(s, None)
+                return
+            while True:
+                f = self.fr.get(self.next)
+                if f and len(f[1]) == f[0]:                # 다 모인 장 — 넘긴다
+                    self.fr.pop(self.next)
+                    self.nt.pop(self.next, None)
+                    if self.need_key and not f[2] and now - self.need_key < self.KEYWAIT:
+                        pass                               # 장을 버린 뒤 키 장 전까지는 안 넘긴다 (깨진 그림 대신 잠깐 멈춤)
+                    else:
+                        self.need_key = 0.0
+                        outs.append(b"".join(f[1][j] for j in range(f[0])))
+                    self.next += 1
+                    self.block = None
+                    continue
+                if self.maxs <= self.next and not f:
+                    break
+                if not self.block or self.block[0] != self.next:
+                    self.block = (self.next, now)
+                if now - self.block[1] > self.GIVEUP:      # 너무 늦음 — 이 장은 버리고 새 키 장을 달라고
+                    self.fr.pop(self.next, None)
+                    self.nt.pop(self.next, None)
+                    self.st["lost"] += 1
+                    self.next += 1
+                    self.block = None
+                    if not self.need_key:
+                        self.need_key = now
+                    if now - self.idr_t > 0.5:
+                        self.idr_t = now
+                        self._tx(self._pk(VU_IDR))
+                    continue
+                break
+            for s in range(self.next, min(self.maxs, self.next + 64) + 1):   # 빠진 조각 다시 달라기
+                f = self.fr.get(s)
+                if f and len(f[1]) == f[0]:
+                    continue
+                if s == self.maxs and f and now - self.last_rx < 0.02:   # 맨 끝 장은 아직 오는 중일 수 있다
+                    continue
+                if now - self.nt.get(s, 0) < self.RTO:
+                    continue
+                self.nt[s] = now
+                miss = [j for j in range(f[0]) if j not in f[1]][:500] if f else []
+                self._tx(self._pk(VU_NACK, s, struct.pack("!%dH" % len(miss), *miss)))
+                self.st["nack"] += 1
+            for s in [s for s in self.nt if s < self.next]:
+                self.nt.pop(s, None)
+        for b in outs:
+            self.out(b)
+
+    def close(self):
+        self.dead = True
+        try:
+            self.u.close()
+        except Exception:
+            pass
+
+
 def vid_send(cfg, req):
     """TCP 화면 (리모트티 방식). 보는 중(60장)은 ffmpeg 로 그래픽카드 안에서 찍고 압축 (CPU 거의 안 씀),
     미리 받기(4장)나 ffmpeg 가 없을 때는 PyAV 로 (찍은 장을 CPU 로 꺼내 압축). 둘 사이를 오갈 때 끊김 없이 넘긴다 —
@@ -1312,6 +1568,42 @@ def vid_send(cfg, req):
         ctl = {"rate": max(1, min(fps, int(req.get("rate") or fps))), "ev": threading.Event()}
         VID_CTLS.append(ctl)
         vid_one_high(ctl)
+        slk, vu = threading.Lock(), [None]                 # TCP 보내기 잠금 (조절 일꾼도 보낸다) · UDP 화면
+
+        def tsend(t, body):
+            with slk:
+                send_msg(s, t, body)
+
+        def vu_start(u):
+            try:
+                v = VUSend(str(u["ip"]), int(u["port"]), bytes.fromhex(str(u["tok"]))[:8])
+                vu[0] = v
+                tsend(T_VINFO, json.dumps({"udp": {"port": v.port}}).encode("utf-8"))
+                t0 = time.time()
+                while not v.ok and not dead[0] and time.time() - t0 < 6:
+                    time.sleep(0.05)
+                log("UDP 화면 길", "열림" if v.ok else "안 열림 — TCP 그대로", u.get("ip"))
+            except Exception as e:
+                log("UDP 화면 시작 실패", repr(e)[:120])
+
+        def vsend(data):
+            """한 장 보내기 — UDP 길이 열렸으면 UDP 로 (처음 넘어갈 때 TCP 로 '여기부터 UDP' 표시), 아니면 TCP."""
+            v = vu[0]
+            if v and v.ok:
+                if not v.on:
+                    v.on = True
+                    tsend(T_VINFO, json.dumps({"udp_on": v.seq}).encode("utf-8"))
+                v.send(data, h264_key(data))
+            else:
+                tsend(T_VID, data)
+
+        def want_key():
+            """바둑판이 장을 버려 새 키 장이 필요함."""
+            v = vu[0]
+            if v and v.idr:
+                v.idr = False
+                return True
+            return False
 
         def ctl_rd():                                      # 바둑판이 보내는 "지금 보는 중(60장) / 미리 받기(4장)"
             try:
@@ -1321,9 +1613,16 @@ def vid_send(cfg, req):
                     except socket.timeout:
                         continue
                     if typ == T_VID:
-                        ctl["rate"] = max(1, min(fps, int(json.loads(body.decode("utf-8")).get("fps") or fps)))
+                        d = json.loads(body.decode("utf-8"))
+                        ctl["rate"] = max(1, min(fps, int(d.get("fps") or fps)))
                         ctl["ev"].set()
                         vid_one_high(ctl)
+                        if isinstance(d.get("udp"), dict) and not vu[0]:   # 바둑판이 UDP 로 받겠다 — 길을 연다
+                            threading.Thread(target=vu_start, args=(d["udp"],), daemon=True).start()
+                        if d.get("udp_off") and vu[0]:     # 바둑판에 UDP 가 안 옴 — TCP 로 돌아가고 새 키 장
+                            vu[0].ok = vu[0].on = False
+                            vu[0].idr = True
+                            log("UDP 화면 끊김 — TCP 로", vu[0].st)
             except Exception:
                 pass
             dead[0] = True                                 # 바둑판이 끊음 — 보내는 쪽도 끝낸다 (예전엔 몰라서, 그림을 안 보내며 기다리던 미리 받기(no3 처럼 PyAV 없는 PC)가
@@ -1341,21 +1640,23 @@ def vid_send(cfg, req):
                 st5 = {"찍기장": round(sk["cap"] / dt), "압축장": round(sk["enc"] / dt),
                        "압축ms": round(sk["enc_s"] / max(1, sk["enc"]) * 1000, 1),
                        "보내기ms": round(sk["send_s"] / max(1, sk["enc"]) * 1000, 1), "속도": ctl["rate"], "방식": way}
-                send_msg(s, T_VINFO, json.dumps({"stat": st5}).encode("utf-8"))
+                if vu[0] and vu[0].on:
+                    st5["UDP"] = dict(vu[0].st)
+                tsend(T_VINFO, json.dumps({"stat": st5}).encode("utf-8"))
                 sk.update(t=time.time(), cap=0, enc=0, enc_s=0.0, send_s=0.0)
 
         def info(name, w, h):
             tm.append(time.time())
             d = {"enc": name, "w": w, "h": h, "kbps": kbps, "fps": fps,
                  "걸린초": round(tm[-1] - tm[0], 2)}
-            send_msg(s, T_VINFO, json.dumps(d).encode("utf-8"))
+            tsend(T_VINFO, json.dumps(d).encode("utf-8"))
             log("TCP 화면 보냄", d)
 
         def ff_pump(f):
             """그래픽카드 직접 압축 쪽을 보낸다 — 미리 받기로 내려가거나 ffmpeg 가 멈추면 돌아온다."""
             info(f.enc + " (그래픽카드 직접%s)" % (("" if f.src != "dda0" else " · 바뀐 장만") if way == "auto" else " " + way), 0, 0)
             lim = 0 if f.src == "dda0" else 25             # 바뀐 장만 보내면 안 움직이는 화면(절전 등)은 장수가 0 에 가깝다 — 느린 것과 구별이 안 돼 CPU 압축으로 넘기지 않는다
-            w5 = {"t": time.time(), "n": 0, "low": 0}
+            w5 = {"t": time.time(), "n": 0, "low": 0, "rs": time.time()}
             while not dead[0]:
                 if way == "auto" and time.time() - w5["t"] >= 5:   # 보는 중인데 1초 25장도 안 나옴 (두 번 연속) — 그래픽 메모리가 꽉 찬 바쁜 PC
                     per = w5["n"] / (time.time() - w5["t"])
@@ -1370,6 +1671,10 @@ def vid_send(cfg, req):
                             pass
                         log("그래픽카드 압축이 1초 %.0f장뿐 — 1시간 동안 CPU 압축(리모트티 방식)으로" % per)
                         return
+                if want_key():                             # UDP 로 장을 잃음 — ffmpeg 는 도중에 키 장을 못 만들어 다시 켠다 (그동안 가벼운 방식이 잇는다)
+                    if time.time() - w5.get("rs", 0) > 3:
+                        log("UDP 화면: 키 장 다시 — 그래픽카드 압축 다시 시작")
+                        return
                 if ctl["rate"] < 30 and way == "auto":     # 미리 받기로 내려감 — ffmpeg(그래픽 메모리 250~350MB)를 끄고 가벼운 방식으로
                     return
                 try:
@@ -1383,7 +1688,7 @@ def vid_send(cfg, req):
                     time.sleep(0.5)
                     return
                 t2 = time.perf_counter()
-                send_msg(s, T_VID, it[1])
+                vsend(it[1])
                 w5["n"] += 1
                 tick(1, 0.0, time.perf_counter() - t2, "직접" if f.src != "dda0" else "직접·바뀐 장만")
 
@@ -1472,13 +1777,18 @@ def vid_send(cfg, req):
                     enc.open()
                     info("x264 (그래픽카드 안 씀)" if gdi else "x264 (가벼운 미리 받기)", enc.width, enc.height)
                 fr = av.VideoFrame.from_image(im).reformat(width=enc.width, height=enc.height, format="yuv420p")
+                if want_key():
+                    try:
+                        fr.pict_type = av.video.frame.PictureType.I
+                    except Exception:
+                        pass
                 fr.pts = pts
                 pts += 1
                 t2 = time.perf_counter()
                 pks = enc.encode(fr)
                 t3 = time.perf_counter()
                 for pk in pks:
-                    send_msg(s, T_VID, bytes(pk))
+                    vsend(bytes(pk))
                 tick(1, t3 - t2, time.perf_counter() - t3, "GDI" if gdi else "가벼움")
                 if ctl["rate"] < 30:                       # 1초에 1장 (보기로 바뀌면 바로 깸)
                     ctl["ev"].clear()
@@ -1613,13 +1923,19 @@ def vid_send(cfg, req):
                     t_enc = time.time()
                     if fmt != "bgra" or fr.width != enc.width:
                         fr = fr.reformat(width=enc.width, height=enc.height, format=fmt)
+                    if want_key():
+                        try:
+                            import av as _av
+                            fr.pict_type = _av.video.frame.PictureType.I
+                        except Exception:
+                            pass
                     fr.pts = pts
                     pts += 1
                     t1 = time.perf_counter()
                     pks = enc.encode(fr)
                     t2 = time.perf_counter()
                     for pk in pks:
-                        send_msg(s, T_VID, bytes(pk))
+                        vsend(bytes(pk))
                     n_cap, cap[0] = cap[0], 0
                     tick(n_cap, t2 - t1, time.perf_counter() - t2, "꺼내기")
                 return None
@@ -1679,6 +1995,12 @@ def vid_send(cfg, req):
             log("TCP 화면 오류", repr(e)[:160])
     finally:
         dead[0] = True
+        try:
+            if vu[0]:
+                log("UDP 화면 끝", vu[0].st)
+                vu[0].close()
+        except Exception:
+            pass
         try:
             VID_CTLS.remove(ctl)
         except Exception:
@@ -7782,7 +8104,8 @@ def run_view(cfg):
         sk = stm.get("sock")
         if sk:
             try:
-                send_msg(sk, T_VID, json.dumps({"fps": r}).encode("utf-8"))
+                with stm.get("wl") or threading.Lock():
+                    send_msg(sk, T_VID, json.dumps({"fps": r}).encode("utf-8"))
             except Exception:
                 pass
 
@@ -7859,8 +8182,8 @@ def run_view(cfg):
                 vid_open(k, VID_IDLE)
 
     def vid_run(stm):
-        import av, select
-        s, aid = None, stm["aid"]
+        import av, queue
+        s, aid, vr = None, stm["aid"], None
         try:
             s = socket.create_connection((cfg["hub"], cfg["port"]), timeout=10)
             s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
@@ -7868,6 +8191,20 @@ def run_view(cfg):
             send_msg(s, T_HELLO, json.dumps({"role": "vview", "token": cfg["token"], "aid": aid, "ver": VERSION,
                                              "kbps": int(cfg.get("vid_kbps") or 15000),
                                              "fps": int(cfg.get("vid_fps") or 60), "rate": r0}).encode("utf-8"))
+            iq = queue.Queue()                             # 받은 것 (TCP 는 읽는 일꾼이, UDP 는 VURecv 가 넣는다)
+            if cfg.get("udp_vid", True):                   # UDP 화면 (파섹처럼) — 게임 PC 와 직접 길이 있으면
+                with lock:
+                    aip = next((x.get("addr") for x in st["agents"] if x["id"] == aid), "") or ""
+                if aip.startswith("100."):
+                    try:
+                        vr = VURecv(aip, secrets.token_bytes(8), lambda fb: iq.put((T_VID, fb)))
+                        send_msg(s, T_VID, json.dumps({"fps": r0, "udp": {"ip": vr.ip, "port": vr.port,
+                                                                          "tok": vr.tok.hex()}}).encode("utf-8"))
+                        stm["vr"] = vr
+                    except Exception as e:
+                        log("UDP 화면 준비 실패", repr(e)[:120])
+                        vr = None
+            stm["wl"] = threading.Lock()
             stm["sock"] = s
             if not stm["alive"]:
                 return
@@ -7881,9 +8218,45 @@ def run_view(cfg):
             except Exception:
                 pass
             last_draw = 0.0
+
+            def rd():                                      # TCP 읽는 일꾼 — UDP 약속(칸 번호·시작 표시)은 여기서 처리, 나머지는 줄에
+                try:
+                    while stm["alive"]:
+                        typ_, body_ = recv_msg(s)
+                        if vr and typ_ == T_VINFO and b'"udp' in body_:
+                            inf_ = json.loads(body_.decode("utf-8"))
+                            if "udp" in inf_:
+                                vr.peer(inf_["udp"]["port"])
+                            elif "udp_on" in inf_:
+                                vr.start_at(inf_["udp_on"])   # 이 앞 TCP 장들은 이미 줄에 들어갔다 — 순서가 안 섞인다
+                                log("UDP 화면 켜짐", aid)
+                            continue
+                        iq.put((typ_, body_))
+                except Exception as e:
+                    iq.put(("err", e))
+            threading.Thread(target=rd, daemon=True).start()
             while stm["alive"]:
-                typ, body = recv_msg(s)
+                try:
+                    it = iq.get(timeout=35)
+                except queue.Empty:
+                    raise TimeoutError("35초 동안 아무것도 안 옴")
+                if it[0] == "err":
+                    raise it[1]
+                typ, body = it
                 now = time.time()
+                bad = False
+                if vr and vr.next is not None and not stm.get("udp_off") and now - stm.get("lt5", 0) >= 5:   # 5초에 장을 3번 넘게 버리면 이 길은 UDP 가 더 나쁨
+                    bad = vr.st["lost"] - stm.get("lost5", 0) >= 3
+                    stm["lt5"], stm["lost5"] = now, vr.st["lost"]
+                if vr and vr.next is not None and (now - vr.last_rx > 4 or bad) and not stm.get("udp_off"):   # UDP 가 끊김 — TCP 로 돌아간다
+                    stm["udp_off"] = True
+                    vr.dead = True
+                    log("UDP 화면 끊김 — TCP 로", vr.st)
+                    try:
+                        with stm["wl"]:
+                            send_msg(s, T_VID, json.dumps({"fps": stm["rate"], "udp_off": 1}).encode("utf-8"))
+                    except Exception:
+                        pass
                 shown = vid["show"] is stm
                 sm = None
                 if shown:                                  # 보는 동안만 잰다 (미리 받다 넘어오면 vid_start 가 새로 만든다)
@@ -7897,7 +8270,8 @@ def run_view(cfg):
                             pk5, b5 = sm["pk"] - sm.get("pk5", 0), sm["b"] - sm.get("b5", 0)
                             sm["pk5"], sm["b5"] = sm["pk"], sm["b"]
                             log("게임 PC 5초", inf["stat"], "· 여기 받은 장 %d (%.0f장/초) · %.1fMb/s · 가장 긴 멈춤 %.2f초" % (
-                                pk5, pk5 / 5, b5 * 8 / 5 / 1e6, sm.get("gap5", 0.0)))
+                                pk5, pk5 / 5, b5 * 8 / 5 / 1e6, sm.get("gap5", 0.0)),
+                                *(["· UDP 받기", vr.st] if vr and vr.next is not None and not stm.get("udp_off") else []))
                             sm["gap5"] = 0.0
                         if sm is not None and inf["stat"].get("속도", 60) >= 30:
                             sm["src"] = inf["stat"]
@@ -7929,7 +8303,7 @@ def run_view(cfg):
                     sm["fr"] += len(frames)
                 if not shown or not stm["alive"]:
                     continue
-                if now - last_draw < 0.1 and select.select([s], [], [], 0)[0]:   # 밀려 있으면 그리기는 건너뛰고 따라잡는다
+                if now - last_draw < 0.1 and not iq.empty():   # 밀려 있으면 그리기는 건너뛰고 따라잡는다
                     continue
                 last_draw = now
                 try:
@@ -7945,6 +8319,8 @@ def run_view(cfg):
                     s.close()
             except Exception:
                 pass
+            if vr:
+                vr.close()
             vid_sum_log(stm)
             if vid["streams"].get(aid) is stm:
                 vid["streams"].pop(aid, None)
@@ -7960,8 +8336,10 @@ def run_view(cfg):
         dt = max(0.1, sm["lt"] - sm["t0"])
         with lock:
             nm = next((x["name"] for x in st["agents"] if x["id"] == sm["aid"]), sm["aid"])
+        vr = stm.get("vr") if stm else None
         log("TCP 화면 통계", nm, "%.0f초 · 받은 장 %d (%.0f장/초) · 평균 %.1fMb/s · 가장 긴 멈춤 %.2f초 · 0.2초 넘는 멈춤 %d번" % (
             dt, sm["fr"], sm["fr"] / dt, sm["b"] * 8 / dt / 1e6, sm["gap"], sm["g200"]),
+            *(["· UDP", vr.st] if vr and vr.next is not None else ["· TCP"]),
             *(["· 게임 PC 마지막 5초", sm["src"], "· 가장 느린 5초", sm.get("src_min")] if sm.get("src") else []))
 
     def send_input(**ev):

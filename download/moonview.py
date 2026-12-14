@@ -78,7 +78,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.128"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.129"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -280,6 +280,8 @@ class Hub:
                 self.run_vsrc(c, h)
             elif h.get("role") == "ffget":
                 self.run_ffget(c)
+            elif h.get("role") == "check":                 # '문뷰 점검'·지킴이가 길만 확인 — 버전만 알려 주고 끝
+                send_msg(c, T_HELLO, json.dumps({"ok": 1, "ver": VERSION}).encode("utf-8"))
         except Exception as e:
             log("연결 끝", addr[0], repr(e))
         finally:
@@ -2887,6 +2889,7 @@ def run_guard(cfg, extra):
             log("Tailscale 로그인 전 연결", "켜져 있음" if '"ForceDaemon": true' in out else "모름")
     except Exception as e:
         log("Tailscale 확인 오류", repr(e)[:120])
+    threading.Thread(target=heal_loop, daemon=True).start()   # 막히는 흔한 경우를 스스로 고침 (12-14)
     me = os.path.abspath(__file__)
     mt = os.path.getmtime(me)
     last = 0.0
@@ -2908,6 +2911,437 @@ def run_guard(cfg, extra):
             log("로그인 화면 — 수신 띄움", "세션 %d" % sid, guard_spawn(sid, extra))
         except Exception as e:
             log("지킴이 오류", repr(e)[:160])
+
+
+# ───────────────────────── 문뷰 점검 · 스스로 고침 (12-14 베타 사용자 사례) ─────────────────────────
+NOWIN = 0x08000000
+
+
+def ts_exe():
+    return os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Tailscale", "tailscale.exe")
+
+
+def ts_run(*a, timeout=20):
+    import subprocess
+    return subprocess.run([ts_exe()] + list(a), capture_output=True, creationflags=NOWIN, timeout=timeout)
+
+
+def ts_status():
+    try:
+        return json.loads((ts_run("status", "--json").stdout or b"{}").decode("utf-8", "replace"))
+    except Exception:
+        return {}
+
+
+def ts_peer(ip, st=None):
+    for p in ((st if st is not None else ts_status()).get("Peer") or {}).values():
+        if ip in (p.get("TailscaleIPs") or []):
+            return p
+    return None
+
+
+def ts_ping(ip):
+    try:
+        r = ts_run("ping", "-c", "1", "--timeout", "5s", ip, timeout=25)
+        return r.returncode == 0 and b"pong" in (r.stdout or b"")
+    except Exception:
+        return False
+
+
+def ts_restart():
+    """Tailscale 서비스를 다시 켠다 (관리자·SYSTEM 만). 두 PC 가 옛 열쇠를 붙잡아 한쪽으로만 통할 때 풀린다."""
+    import subprocess
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", "Restart-Service Tailscale -Force"],
+                       capture_output=True, creationflags=NOWIN, timeout=90)
+    for _ in range(40):
+        time.sleep(1)
+        if ts_status().get("BackendState") == "Running":
+            time.sleep(3)
+            return "됨"
+    return "안 됨 " + (r.stderr or b"").decode("cp949", "replace").strip()[:120]
+
+
+def tcp_table():
+    """이 PC 의 TCP 연결 목록 [(상태, 내 주소, 내 포트, 상대 주소, 상대 포트)] — 상태 2=기다림(LISTEN) 5=붙음."""
+    import ctypes
+    ip = ctypes.windll.iphlpapi
+    size = ctypes.c_ulong(0)
+    ip.GetTcpTable(None, ctypes.byref(size), False)
+    buf = ctypes.create_string_buffer(size.value + 8192)
+    size = ctypes.c_ulong(len(buf))
+    if ip.GetTcpTable(buf, ctypes.byref(size), False):
+        return []
+    out = []
+    for i in range(struct.unpack_from("<I", buf, 0)[0]):
+        s, la, lp, ra, rp = struct.unpack_from("<IIIII", buf, 4 + i * 20)
+        out.append((s, socket.inet_ntoa(struct.pack("<I", la)), socket.ntohs(lp & 0xFFFF),
+                    socket.inet_ntoa(struct.pack("<I", ra)), socket.ntohs(rp & 0xFFFF)))
+    return out
+
+
+def hub_probe(cfg, timeout=5):
+    """서버 문을 두드려 본다 → ('ok', 서버 버전) · ('old', '') 문은 열렸는데 대답 없음(옛 서버거나 암호가 다름) · ('no', '') 문이 안 열림."""
+    try:
+        s = socket.create_connection((cfg["hub"], int(cfg["port"])), timeout)
+    except Exception:
+        return "no", ""
+    try:
+        s.settimeout(timeout)
+        send_msg(s, T_HELLO, hello(cfg, "check"))
+        typ, body = recv_msg(s)
+        return "ok", str(json.loads(body.decode("utf-8")).get("ver", ""))
+    except Exception:
+        return "old", ""
+    finally:
+        s.close()
+
+
+def hub_fw(port, fix):
+    """서버 PC 방화벽 — 'MoonView hub' 허용 규칙(Tailscale 주소만, 이 포트)과 문뷰 python 을 막는 차단 규칙을 본다.
+    fix 면 고친다. 찾은(고친) 것을 한 줄씩 돌려준다 — 빈 목록이면 정상."""
+    import subprocess
+    d = os.path.dirname(sys.executable)
+    py = ",".join("'%s'" % os.path.join(d, x).replace("'", "''") for x in ("python.exe", "pythonw.exe"))
+    ps = """[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$port = %d; $fix = $%s; $py = @(%s)
+$r = Get-NetFirewallRule -DisplayName 'MoonView hub' -ErrorAction SilentlyContinue | Select-Object -First 1
+$good = $false
+if ($r) { $pf = $r | Get-NetFirewallPortFilter
+  $good = ("$($r.Enabled)" -eq 'True') -and ("$($r.Action)" -eq 'Allow') -and ("$($r.Direction)" -eq 'Inbound') -and ("$($pf.LocalPort)" -eq "$port") }
+if (-not $good) {
+  if ($fix) { Remove-NetFirewallRule -DisplayName 'MoonView hub' -ErrorAction SilentlyContinue
+    New-NetFirewallRule -DisplayName 'MoonView hub' -Direction Inbound -Protocol TCP -LocalPort $port -RemoteAddress 100.64.0.0/10 -Action Allow -Profile Any | Out-Null
+    "방화벽 문 $port 이 닫혀 있었음 → 다시 엶" } else { "방화벽 문 $port 이 닫혀 있음" } }
+Get-NetFirewallApplicationFilter | Where-Object { $py -contains $_.Program } | Get-NetFirewallRule |
+  Where-Object { "$($_.Direction)" -eq 'Inbound' -and "$($_.Action)" -eq 'Block' -and "$($_.Enabled)" -eq 'True' } | ForEach-Object {
+    if ($fix) { $_ | Remove-NetFirewallRule; "문뷰를 막는 방화벽 규칙 '$($_.DisplayName)' → 지움" } else { "문뷰를 막는 방화벽 규칙 '$($_.DisplayName)' 있음" } }
+""" % (int(port), "true" if fix else "false", py)
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+                        base64.b64encode(ps.encode("utf-16-le")).decode()], capture_output=True, creationflags=NOWIN, timeout=180)
+    return [x.strip() for x in (r.stdout or b"").decode("utf-8", "replace").splitlines() if x.strip()]
+
+
+def heal_loop():
+    """지킴이(SYSTEM) 안에서 — 12-14 베타 사용자를 막았던 두 경우를 스스로 고친다.
+    ① 서버 PC: 방화벽 문이 닫혀 있거나 문뷰 python 차단 규칙이 있으면 다시 연다 (30분마다).
+    ② 조종받는 PC: 문뷰가 서버에 안 붙은 채 5분 넘게 서버 문이 대답이 없고, 서버는 Tailscale 에 켜져 있으며(ping 됨)
+       Tailscale 로 보낸 것만 늘고 받은 것은 0 이면 (두 PC 가 옛 열쇠를 붙잡은 '한쪽 통신') Tailscale 을 다시 켠다 — 1시간에 한 번까지."""
+    time.sleep(90)
+    last_fw, fail_since, base, last_rs = 0.0, 0.0, None, 0.0
+    while True:
+        try:
+            cfg = load_cfg()
+            hub, port, me = str(cfg.get("hub") or ""), int(cfg.get("port") or 47800), tailscale_ip()
+            if hub in ("127.0.0.1", "localhost") or (me and hub == me):
+                if time.time() - last_fw > 1800:
+                    last_fw = time.time()
+                    for t in hub_fw(port, True):
+                        log("스스로 고침 —", t)
+            elif hub.startswith("100.") and me and cfg.get("token"):
+                on = any(s == 5 and ra == hub and rp == port for s, la, lp, ra, rp in tcp_table())
+                if on or hub_probe(cfg)[0] != "no":
+                    fail_since, base = 0.0, None
+                else:
+                    pr = ts_peer(hub)
+                    if not fail_since or not base:
+                        fail_since, base = time.time(), pr
+                    elif time.time() - fail_since > 300 and time.time() - last_rs > 3600 and pr and pr.get("Online") \
+                            and pr.get("TxBytes", 0) > base.get("TxBytes", 0) and pr.get("RxBytes", 0) == base.get("RxBytes", 0) \
+                            and ts_ping(hub):
+                        last_rs = time.time()
+                        log("스스로 고침 — 서버 %s 로 Tailscale 이 한쪽으로만 통함 (5분 동안 보냄 %d · 받음 0) → Tailscale 다시 켬" % (
+                            hub, pr.get("TxBytes", 0) - base.get("TxBytes", 0)), ts_restart())
+                        fail_since, base = 0.0, None
+        except Exception as e:
+            log("스스로 고침 오류", repr(e)[:160])
+        time.sleep(60)
+
+
+def desktop_dir():
+    import ctypes
+    buf = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf) == 0 and buf.value:
+        return buf.value
+    return os.path.join(os.path.expanduser("~"), "Desktop")
+
+
+def check_lnk():
+    """바탕화면에 '문뷰 점검' 아이콘 — 한 번만 만든다 (지운 사람에게 다시 만들지 않게 설정에 표시)."""
+    import subprocess
+    try:
+        if load_cfg().get("check_lnk") or is_system():
+            return
+        pyw = sys.executable.replace("python.exe", "pythonw.exe")
+        ico = os.path.join(HERE, "moonview.ico")
+        q = lambda s: s.replace("'", "''")
+        ps = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut('%s'); $s.TargetPath = '%s'; "
+              "$s.Arguments = '\"%s\" check'; $s.WorkingDirectory = '%s'; $s.Description = '문뷰 연결을 점검하고 고칩니다'; %s$s.Save()") % (
+            q(os.path.join(desktop_dir(), "문뷰 점검.lnk")), q(pyw), q(os.path.abspath(__file__)), q(HERE),
+            ("$s.IconLocation = '%s,0'; " % q(ico)) if os.path.exists(ico) else "")
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+                            base64.b64encode(ps.encode("utf-16-le")).decode()], capture_output=True, creationflags=NOWIN, timeout=60)
+        if r.returncode == 0:
+            save_cfg_items({"check_lnk": 1})
+            log("바탕화면에 '문뷰 점검' 아이콘 만듦")
+    except Exception as e:
+        log("점검 아이콘 오류", repr(e)[:160])
+
+
+def moon_procs():
+    """켜져 있는 문뷰 종류 {'hub','agent','view','guard'}."""
+    import subprocess, re
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"name like 'python%'\" | % { $_.CommandLine }"],
+                           capture_output=True, creationflags=NOWIN, timeout=60)
+        return set(re.findall(r'moonview\.py"?\s+(\w+)', (r.stdout or b"").decode("utf-8", "replace")))
+    except Exception:
+        return set()
+
+
+def check_run(cfg, fix, say):
+    """'문뷰 점검' 본체 — 이 PC 의 연결을 차례로 보고, fix(관리자)면 고칠 수 있는 건 고친다.
+    say(상태, 글): 상태 ok · fix(고침) · bad(직접 해야 함) · info. 연결 암호는 절대 글에 넣지 않는다."""
+    import subprocess, winreg
+    say("info", "문뷰 %s · PC 이름 %s · %s" % (VERSION, socket.gethostname(), time.strftime("%Y-%m-%d %H:%M")))
+    if not fix:
+        say("bad", "관리자 [예] 를 안 눌러서 살펴보기만 합니다 (고치기는 못 함) — 아이콘을 다시 눌러 [예]")
+    run = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as k:
+            for n in ("MoonViewHub", "MoonViewAgent"):
+                try:
+                    run[n] = winreg.QueryValueEx(k, n)[0]
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    procs = moon_procs()
+    is_hub = "MoonViewHub" in run or "hub" in procs
+    is_agent = "MoonViewAgent" in run or "agent" in procs
+    has_view = os.path.exists(os.path.join(desktop_dir(), "MoonView 보기.lnk")) or "view" in procs
+    roles = [n for n, y in (("24시간 서버 PC", is_hub), ("조종받는 PC", is_agent), ("조종하는 PC (바둑판)", has_view)) if y]
+    say("info", "이 PC 에 깔린 것: " + (" · ".join(roles) or "없음"))
+
+    def start(cmd, what):
+        try:
+            subprocess.Popen(cmd, cwd=HERE, creationflags=NOWIN)
+            time.sleep(6)
+        except Exception as e:
+            say("bad", "%s 켜기 실패 %r" % (what, e))
+
+    # ── Tailscale
+    if not os.path.exists(ts_exe()):
+        say("bad", "Tailscale 이 깔려 있지 않습니다 → 받은 설치 파일을 다시 실행하세요")
+        return
+    st = ts_status()
+    me = ((st.get("Self") or {}).get("TailscaleIPs") or [""])[0]
+    if st.get("BackendState") != "Running":
+        say("bad", "Tailscale 이 꺼져 있거나 로그인이 안 됐습니다 (%s) → 작업 표시줄 오른쪽 Tailscale 아이콘을 눌러 연결(Connect)·로그인" %
+            st.get("BackendState", "모름"))
+        return
+    acct = ((st.get("User") or {}).get(str((st.get("Self") or {}).get("UserID"))) or {}).get("LoginName", "")
+    say("ok", "Tailscale 켜짐 — 이 PC 주소 %s%s" % (me, (" · 계정 %s…" % acct[:4]) if acct else ""))
+    peers = [p for p in (st.get("Peer") or {}).values()]
+
+    # ── 연결 정보
+    hub, port = str(cfg.get("hub") or ""), int(cfg.get("port") or 47800)
+    here = hub in ("127.0.0.1", "localhost") or hub == me
+    if not cfg.get("token") or not hub or (hub in ("127.0.0.1", "localhost") and not is_hub):
+        say("bad", "이 PC 에 서버 연결 정보가 없습니다 → 받은 설치 파일을 다시 실행하고 서버 PC 의 연결 코드를 넣으세요")
+        return
+    if here and not is_hub:
+        say("bad", "이 PC 가 서버로 적혀 있는데 서버 프로그램이 없습니다 → 이 PC 에서 '1_문뷰_24시간켜둘서버PC.exe' 를 실행하세요")
+    if is_hub and not here:
+        say("bad", "이 PC 에 서버가 깔려 있는데, 이 PC 는 다른 서버(%s)에 붙게 적혀 있습니다 — 서버가 두 대입니다. "
+                   "24시간 켜 둘 PC 한 대에서만 1번 파일을 실행하고, 나머지는 그 연결 코드로 다시 설치하세요" % hub)
+
+    if is_hub and here:
+        say("info", "── 이 PC 는 서버입니다 (주소 %s, 문 %d)" % (me, port))
+        if "hub" not in procs and fix and "MoonViewHub" in run:
+            start(run["MoonViewHub"], "서버")
+            procs = moon_procs()
+            say("fix" if "hub" in procs else "bad", "서버 프로그램이 꺼져 있었음 → " + ("켬" if "hub" in procs else "켜지지 않음 (C:\\MoonView\\moonview_hub.log 확인)"))
+        elif "hub" not in procs:
+            say("bad", "서버 프로그램이 꺼져 있습니다 → 이 PC 를 다시 시작하거나 1번 파일을 다시 실행하세요")
+        else:
+            say("ok", "서버 프로그램 켜짐")
+        tbl = tcp_table()
+        say("ok" if any(s == 2 and lp == port for s, la, lp, ra, rp in tbl) else "bad", "문 %d 을 열고 기다리는 중" % port
+            if any(s == 2 and lp == port for s, la, lp, ra, rp in tbl) else "문 %d 이 열려 있지 않습니다 (서버가 막 켜졌으면 10초 뒤 [다시 점검])" % port)
+        try:
+            fw = hub_fw(port, fix)
+        except Exception as e:
+            fw = ["방화벽 확인 오류 %r" % e]
+        for t in fw:
+            say("fix" if fix and "→" in t else "bad", t)
+        if not fw:
+            say("ok", "방화벽 — 문뷰 문이 열려 있음")
+        conns = {ra for s, la, lp, ra, rp in tcp_table() if s == 5 and lp == port and ra not in ("127.0.0.1", me)}
+        name = {ip: (p.get("HostName") or "?") for p in peers for ip in (p.get("TailscaleIPs") or [])}
+        say("info", "지금 서버에 붙은 다른 PC %d대: %s" % (len(conns), ", ".join("%s(%s)" % (name.get(ip, "?"), ip) for ip in sorted(conns)) or "없음"))
+        miss = [p for p in peers if p.get("Online") and str(p.get("OS", "")).lower() == "windows"
+                and not set(p.get("TailscaleIPs") or []) & conns]
+        if miss:
+            say("info", "Tailscale 에는 켜져 있는데 문뷰가 안 붙은 PC: %s → 그 PC 에서도 '문뷰 점검' 을 눌러 보세요" %
+                ", ".join("%s(%s)" % (p.get("HostName") or "?", (p.get("TailscaleIPs") or ["?"])[0]) for p in miss))
+    elif not here:
+        say("info", "── 서버 %s (문 %d) 에 붙는지 확인" % (hub, port))
+        p = ts_peer(hub, st)
+        if not p:
+            say("bad", "서버 주소 %s 가 이 PC 의 Tailscale 목록에 없습니다 → 서버 PC 와 같은 Tailscale 계정인지 확인하세요 "
+                       "(서버 PC 의 점검 결과 '계정' 과 비교)" % hub)
+        elif not p.get("Online"):
+            say("bad", "서버 PC(%s)가 꺼져 있거나 Tailscale 이 끊겨 있습니다 → 서버 PC 를 켜고, 거기서 '문뷰 점검' 을 눌러 보세요" % (p.get("HostName") or hub))
+        else:
+            say("ok", "서버 PC %s 가 Tailscale 에 켜져 있음" % (p.get("HostName") or hub))
+            pong = ts_ping(hub)
+            say("ok" if pong else "bad", "Tailscale 신호가 서버까지 닿음" if pong else "Tailscale 신호가 서버까지 안 닿음 → 서버 PC 에서 '문뷰 점검'")
+            r, ver = hub_probe(cfg)
+            if r == "no" and fix and pong:
+                say("info", "서버 문이 대답하지 않습니다 — Tailscale 을 다시 켜 보는 중 (10~30초)...")
+                res = ts_restart()
+                r, ver = hub_probe(cfg)
+                say("fix" if r != "no" else "info", "Tailscale 다시 켬 (%s)%s" % (res, " → Tailscale 이 한쪽으로만 통하던 문제 해결" if r != "no" else ""))
+            if r == "ok":
+                say("ok", "서버 문 열림 · 연결 암호 맞음 (서버 버전 %s)" % ver)
+            elif r == "old":
+                say("info", "서버 문은 열림 — 다만 서버가 대답을 안 합니다: 서버가 옛 버전이거나, 연결 코드가 다른 서버 것입니다")
+            else:
+                say("bad", "서버 문이 안 열립니다 → 서버 PC 에서 '문뷰 점검' 을 눌러 주세요 (서버 방화벽을 고칩니다)")
+
+    if is_agent:
+        say("info", "── 조종받는 PC 프로그램")
+        if "agent" not in procs and fix and "MoonViewAgent" in run:
+            start(run["MoonViewAgent"], "화면 보내기")
+            procs = moon_procs()
+            say("fix" if "agent" in procs else "bad", "화면 보내기 프로그램이 꺼져 있었음 → " + ("켬" if "agent" in procs else "켜지지 않음"))
+        elif "agent" not in procs:
+            say("bad", "화면 보내기 프로그램이 꺼져 있습니다 → 이 PC 를 다시 시작하세요")
+        else:
+            say("ok", "화면 보내기 프로그램 켜짐")
+        tgt = {hub} | ({"127.0.0.1", me} if here else set())
+        time.sleep(1)
+        on = any(s == 5 and ra in tgt and rp == port for s, la, lp, ra, rp in tcp_table())
+        say("ok" if on else "bad", "서버에 붙어 있음 — 바둑판에 이 PC 가 보여야 정상" if on else
+            "아직 서버에 안 붙었습니다 (방금 고쳤으면 20초 뒤 [다시 점검])")
+        q = subprocess.run(["schtasks", "/Query", "/TN", "MoonViewGuard"], capture_output=True, creationflags=NOWIN, timeout=20)
+        if q.returncode != 0 and fix:
+            guard_install()
+            q = subprocess.run(["schtasks", "/Query", "/TN", "MoonViewGuard"], capture_output=True, creationflags=NOWIN, timeout=20)
+            say("fix" if q.returncode == 0 else "bad", "지킴이(막히면 스스로 고침)가 없었음 → " + ("등록함" if q.returncode == 0 else "등록 안 됨"))
+        else:
+            say("ok" if q.returncode == 0 else "bad", "지킴이 등록됨 — 막히면 스스로 고칩니다" if q.returncode == 0 else
+                "지킴이가 등록 안 됨 → 아이콘을 다시 눌러 관리자 [예]")
+
+    if has_view:
+        try:
+            with open(os.path.join(HERE, "moonview_view.log"), encoding="utf-8", errors="replace") as f:
+                tail = f.readlines()[-400:]
+            today = time.strftime("%m-%d ")
+            bad = [x.strip() for x in tail if x.startswith(today) and ("끊김" in x or "끊겼" in x or "오류" in x)]
+            if bad:
+                say("info", "바둑판 기록 — 오늘 끊김·오류 %d번, 마지막: %s" % (len(bad), bad[-1][:150]))
+            else:
+                say("ok", "바둑판 기록 — 오늘 끊김·오류 없음")
+        except FileNotFoundError:
+            say("info", "바둑판 기록 없음 (아직 한 번도 안 열었음)")
+        except Exception as e:
+            say("info", "바둑판 기록 읽기 오류 %r" % e)
+
+
+def run_check(cfg):
+    """바탕화면 '문뷰 점검' — 관리자 [예] 를 받아 점검·고침을 하고, 결과를 창과 바탕화면 글 파일로 보여 준다."""
+    import ctypes, queue, tkinter as tk
+    admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    if not admin and "--noadmin" not in sys.argv:
+        r = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, '"%s" check' % os.path.abspath(__file__), HERE, 1)
+        if r > 32:
+            return                                         # 관리자 창이 이어서 한다
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    root = tk.Tk()
+    root.title("문뷰 점검")
+    root.configure(bg="#ffffff")
+    try:
+        root.iconbitmap(os.path.join(HERE, "moonview.ico"))
+    except Exception:
+        pass
+    tk.Label(root, text="문뷰 점검 — 이 PC 의 연결을 살펴보고, 고칠 수 있는 것은 고칩니다", bg="#ffffff", fg="#0f172a",
+             font=("맑은 고딕", 13, "bold"), anchor="w").pack(fill="x", padx=16, pady=(12, 4))
+    tx = tk.Text(root, font=("맑은 고딕", 11), wrap="word", width=92, height=26, bd=0, padx=14, pady=8,
+                 bg="#f8fafc", fg="#334155", spacing1=3)
+    tx.pack(fill="both", expand=True, padx=16)
+    for k, c in (("ok", "#15803d"), ("fix", "#1d4ed8"), ("bad", "#b91c1c"), ("info", "#475569")):
+        tx.tag_configure(k, foreground=c)
+    bar = tk.Frame(root, bg="#ffffff")
+    bar.pack(fill="x", padx=16, pady=10)
+    msg = tk.Label(bar, text="점검 중… (1분쯤 걸릴 수 있습니다)", bg="#ffffff", fg="#475569", font=("맑은 고딕", 10), anchor="w")
+    msg.pack(side="left", fill="x", expand=True)
+    q, lines, busy = queue.Queue(), [], [False]
+    MARK = {"ok": "✔ ", "fix": "➜ 고침: ", "bad": "✖ ", "info": "   "}
+
+    def say(kind, text):
+        q.put((kind, text))
+        log("점검", kind, text)
+
+    def work():
+        try:
+            check_run(load_cfg(), admin, say)
+        except Exception as e:
+            import traceback
+            say("bad", "점검 도중 오류 %r" % e)
+            log("점검 오류", traceback.format_exc())
+        q.put(None)
+
+    def go():
+        if busy[0]:
+            return
+        busy[0] = True
+        tx.configure(state="normal")
+        tx.delete("1.0", "end")
+        lines.clear()
+        msg.configure(text="점검 중… (1분쯤 걸릴 수 있습니다)", fg="#475569")
+        threading.Thread(target=work, daemon=True).start()
+
+    def pump():
+        try:
+            while True:
+                it = q.get_nowait()
+                if it is None:
+                    busy[0] = False
+                    n_bad = sum(1 for k, _ in lines if k == "bad")
+                    try:
+                        path = os.path.join(desktop_dir(), "문뷰_점검결과.txt")
+                        with open(path, "w", encoding="utf-8-sig", newline="\r\n") as f:
+                            f.write("\n".join(MARK[k] + t for k, t in lines) + "\n")
+                        saved = " · 바탕화면 '문뷰_점검결과.txt' 에 저장 (안 풀리면 이 파일을 보내 주세요)"
+                    except Exception:
+                        saved = ""
+                    msg.configure(text=("끝 — 문제 없음" if not n_bad else "끝 — 직접 해야 할 것 %d개 (빨간 줄)" % n_bad) + saved,
+                                  fg="#15803d" if not n_bad else "#b91c1c")
+                    continue
+                kind, text = it
+                lines.append((kind, text))
+                tx.insert("end", MARK[kind] + text + "\n", kind)
+                tx.see("end")
+        except queue.Empty:
+            pass
+        root.after(150, pump)
+
+    def copy():
+        root.clipboard_clear()
+        root.clipboard_append("\n".join(MARK[k] + t for k, t in lines))
+        msg.configure(text="결과를 복사했습니다 — 카톡에 붙여넣으세요", fg="#15803d")
+
+    for t, fn in (("닫기", root.destroy), ("결과 복사", copy), ("다시 점검", go)):
+        tk.Button(bar, text=t, command=fn, font=("맑은 고딕", 10), relief="flat", bg="#e2e8f0", padx=14, pady=4,
+                  cursor="hand2").pack(side="right", padx=(6, 0))
+    go()
+    pump()
+    root.mainloop()
 
 
 def sys_agent_watch():
@@ -3130,7 +3564,7 @@ def run_agent(cfg):
         log("로그인 화면용 수신 시작 (SYSTEM)", VERSION)
         threading.Thread(target=sys_agent_watch, daemon=True).start()
     else:
-        threading.Thread(target=lambda: (agent_logon_task(), guard_install()), daemon=True).start()
+        threading.Thread(target=lambda: (agent_logon_task(), guard_install(), check_lnk()), daemon=True).start()
         threading.Thread(target=frl_watch, daemon=True).start()
     try:
         SUN_QUIET[0] = sunshine_quiet()
@@ -3816,6 +4250,7 @@ def run_view(cfg):
     st = {"agents": [], "thumbs": {}, "dirty": set(), "conn": False, "relayout": True,
           "sock": None, "focus": (None, 0), "big": None, "stats": {}, "mon": {"ms": 0, "q": 0}, "fwait": {}}
     lock, slock = threading.Lock(), threading.Lock()
+    threading.Thread(target=check_lnk, daemon=True).start()   # 바탕화면 '문뷰 점검' 아이콘 (한 번만)
 
     def send_focus(aid, w=0):
         """중계에 "이 PC 크게 보내줘" (aid=None 이면 그만)."""
@@ -8132,11 +8567,14 @@ def main():
         except Exception as e:
             print("실패 %r" % e)
         return
-    if not args or args[0] not in ("hub", "agent", "view", "setup", "guard"):
+    if not args or args[0] not in ("hub", "agent", "view", "setup", "guard", "check"):
         print(__doc__)
         return
     ROLE = args[0]
     cfg = load_cfg(make_token=(ROLE == "hub"))
+    if ROLE == "check":                                    # 바탕화면 '문뷰 점검' (암호가 없어도 그걸 알려 준다)
+        run_check(cfg)
+        return
     if ROLE == "setup":
         if not cfg["token"]:
             print("moonview.json 에 암호(token)가 없습니다 — 받은 폴더를 통째로 복사했는지 확인하세요")

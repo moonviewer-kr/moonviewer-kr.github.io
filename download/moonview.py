@@ -80,7 +80,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.168"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.169"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -1239,7 +1239,16 @@ def vram_full():
     12-14 no17: 8GB 중 7.6GB 찬 채 절전을 풀자 게임 화면이 1초 5~26번만 바뀜 (12-13 no9 실측: CPU 압축이 더 부드러웠다). 1분마다 다시 본다."""
     if time.time() - FULLV["t"] < 60:
         return FULLV["v"]
+    first = not FULLV["t"]
     FULLV["t"] = time.time()
+    if not first:                                          # 다시 재는 건 뒤에서 — 재는 0.5초 동안 1:1 화면 보내기가 멈췄다 (1분마다 0.5초 멈춤 · F7·F8 순간 멈춤, 12-15)
+        threading.Thread(target=vram_measure, daemon=True).start()
+        return FULLV["v"]
+    vram_measure()
+    return FULLV["v"]
+
+
+def vram_measure():
     try:
         import ctypes
         tot = hw_names(HWP).get("g_tot") or 0
@@ -1261,7 +1270,6 @@ def vram_full():
         FULLV["v"] = v
     except Exception:
         FULLV["v"] = False
-    return FULLV["v"]
 
 
 def low_vram():
@@ -1777,6 +1785,10 @@ def vid_send(cfg, req):
                 pass
             VID_DDA[0] -= 1
 
+        def other_fast():
+            """이 PC 를 다른 연결이 빠르게(보는 중) 보고 있나 — 화면 찍기(ddagrab)는 한 번에 하나만 열린다."""
+            return any(c is not ctl and c["rate"] >= 30 for c in VID_CTLS)
+
         def pyx_now():
             return way == "pyx" or (way == "auto" and (time.time() < PYX_UNTIL[0] or vram_full()))
 
@@ -1877,10 +1889,12 @@ def vid_send(cfg, req):
                     ctl["ev"].wait(max(0.0, 1.0 / ctl["rate"] - (time.time() - t1)))
             return None
 
-        def pyav_open():
-            """PyAV 찍기·압축기 열기 (AMF 는 여는 데 0.3~0.6초) — 가벼운 방식이 그림을 보내는 동안 뒤에서 미리 연다."""
+        def pyav_open(cpu=False):
+            """PyAV 찍기·압축기 열기 (AMF 는 여는 데 0.3~0.6초) — 가벼운 방식이 그림을 보내는 동안 뒤에서 미리 연다.
+            cpu=True: 미리 받기용 — 그래픽카드 압축기 대신 CPU 압축(x264). 찍기+CPU 압축은 그래픽 메모리 11MB 뿐 (12-15 실측)"""
             import av
             inp = None
+            cpu = pyx_now() or cpu                         # 그래픽 메모리 첫 재기(0.5초)를 미리 받기 때 해 둔다 — 넘기는 순간에 재면 0.5초 멈춤
             input_desk()
             try:
                 for i in range(8):                         # 방금 닫은 찍기가 아직 안 풀렸으면 잠깐 기다렸다 다시
@@ -1888,8 +1902,8 @@ def vid_send(cfg, req):
                         # dup_frames=0 — 화면이 안 바뀌어도 1초 60번 그래픽카드에서 꺼내 압축하던 것을 새 그림일 때만 (모든 PC).
                         # 12-13 no9 같은 화면 실측: 리모트티 1초 14번 바뀜 ↔ 문뷰 4.4번 (같은 그림을 20장씩 꺼내 보내느라 꽉 찬 그래픽카드를 더 막음)
                         # 12-13 no11: 클라 16개가 싸워 CPU 100% 인데 화면은 1초 16번만 바뀜 — 같은 그림 44장 꺼내기·압축(문뷰 CPU 6~18%)을 게임에 돌려준다
-                        sc = (",scale='min(%d,iw)':-2" % mw) if mw and pyx_now() else ""   # 줄이기 (12-14). 30장 제한은 그대로 — 풀었더니 no17 이 30장·멈춤 0.05초 → 7~33장·멈춤 0.3초 (꽉 찬 그래픽카드에서 1초 60번 꺼내기가 게임을 막음)
-                        inp = av.open("ddagrab=output_idx=0:framerate=%d:draw_mouse=0:dup_frames=0,hwdownload,format=bgra%s" % (min(fps, 30) if pyx_now() else fps, sc), format="lavfi",   # CPU 압축이면 찍기도 30장 (꺼내기 반)
+                        sc = (",scale='min(%d,iw)':-2" % mw) if mw and cpu else ""   # 줄이기 (12-14). 30장 제한은 그대로 — 풀었더니 no17 이 30장·멈춤 0.05초 → 7~33장·멈춤 0.3초 (꽉 찬 그래픽카드에서 1초 60번 꺼내기가 게임을 막음)
+                        inp = av.open("ddagrab=output_idx=0:framerate=%d:draw_mouse=0:dup_frames=0,hwdownload,format=bgra%s" % (min(fps, 30) if cpu else fps, sc), format="lavfi",   # CPU 압축이면 찍기도 30장 (꺼내기 반)
                                       container_options={"probesize": "32", "analyzeduration": "0"})   # 길게 살펴보지 않고 바로
                         VID_DDA[0] += 1
                         break
@@ -1901,7 +1915,7 @@ def vid_send(cfg, req):
                         time.sleep(0.4)
                 vs = inp.streams.video[0]
                 enc, fmt, why = None, "bgra", []
-                pyx = pyx_now()                            # 리모트티처럼: 찍은 장을 바로 CPU 로 꺼내 CPU 로 압축 — 그래픽카드 압축기(그래픽 메모리 200~400MB)를 안 씀 (12-13 no9)
+                pyx = cpu                                  # 리모트티처럼: 찍은 장을 바로 CPU 로 꺼내 CPU 로 압축 — 그래픽카드 압축기(그래픽 메모리 200~400MB)를 안 씀 (12-13 no9)
                 # ultrafast·일꾼 4 — superfast·6 보다 압축 CPU 가 절반 (집 PC 실측 장당 27→12ms). 13번처럼 CPU 100% 인 PC 에서 문뷰가 12~20% 먹던 것을 줄인다 (12-13)
                 for name, opts in ([("libx264", {"preset": "ultrafast", "tune": "zerolatency", "threads": "4"})] if pyx else VID_ENC):
                     try:
@@ -1975,7 +1989,7 @@ def vid_send(cfg, req):
                 k32.SetThreadPriority(k32.GetCurrentThread(), 2)
                 pts, fstart, last_fr, t_enc = 0, None, None, 0.0
                 while not dead[0]:
-                    if way == "auto" and ctl["rate"] < 30 and has_av:   # 미리 받기로 내려감 — 그래픽 메모리를 놓고 가벼운 방식으로
+                    if way == "auto" and ctl["rate"] < 30 and has_av and (enc.name != "libx264" or other_fast()):   # 미리 받기로 내려감 — 그래픽카드 압축기(그래픽 메모리)를 놓는다. CPU 압축은 그대로 천천히 (F7·F8 바로 선명하게) · 다른 바둑판이 이 PC 를 빠르게 보면 찍기를 내준다 (한 번에 하나만 열림)
                         if f:
                             f.kill()
                         return None
@@ -2066,8 +2080,17 @@ def vid_send(cfg, req):
                     lite_run()
                     break
                 if way == "auto":                          # 미리 받기, 또는 처음부터 보는 중이어도 — 가벼운 방식으로 바로 그림을 보내면서 그래픽카드 직접 압축을 뒤에서 준비
-                    r = lite_run()
-                    f = pyav_run(r[1]) if isinstance(r, tuple) else (pyav_run() if r == "pyav" else r)
+                    p_ = None
+                    if ctl["rate"] < 30 and not other_fast() and not VID_DDA[0]:   # 미리 받기도 처음부터 찍기+CPU 압축으로 천천히 (1초 VID_IDLE 장) — 예전엔 1초 1장 GDI 로 받다가 F7·F8 순간에야 빠른 방식을 열어
+                        try:                               # 넘길 때마다 0.4초 멈춤 + 1~2초 뚝뚝 (마우스가 안 따라오고 누른 게 끌기처럼 보임, 12-15 사용자)
+                            p_ = pyav_open(cpu=True)
+                        except Exception as ex:
+                            log("미리 받기 빠른 방식 못 엶 — 가벼운 방식으로", repr(ex)[:80])
+                    if p_:
+                        f = pyav_run(p_)
+                    else:
+                        r = lite_run()
+                        f = pyav_run(r[1]) if isinstance(r, tuple) else (pyav_run() if r == "pyav" else r)
                 else:
                     f = pyav_run()
             if f:
@@ -9219,7 +9242,7 @@ def run_view(cfg):
                     g["par"], g["csz"] = hw, (W, H)
                     gpu["ch"] = g["ch"]
                     g["win"] = sdl2.SDL_CreateWindowFrom(vp(g["ch"]))
-                    g["ren"] = g["win"] and sdl2.SDL_CreateRenderer(g["win"], -1, sdl2.SDL_RENDERER_ACCELERATED | sdl2.SDL_RENDERER_PRESENTVSYNC)
+                    g["ren"] = g["win"] and sdl2.SDL_CreateRenderer(g["win"], -1, sdl2.SDL_RENDERER_ACCELERATED)   # 화면 갱신 기다리기(VSYNC) 안 함 — 창 화면은 윈도우가 어차피 맞춰 그려 찢어짐 없음, 장마다 최대 1/60초 덜 늦게 (12-15 '마우스가 바로 안 따라옴')
                     if not g["ren"]:
                         raise RuntimeError(sdl2.SDL_GetError())
                     sdl2.SDL_StopTextInput()

@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.182"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.183"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -245,6 +245,70 @@ class VConn:
             self.sock.close()
         except Exception:
             pass
+
+
+def site_latest(cfg, timeout=60):
+    """사이트에 이 파일보다 새 버전이 있으면 받아서 서명까지 확인 → (버전, 코드), 없거나 못 받으면 None.
+    사이트(깃허브 페이지)는 10분까지 옛것을 내주고 ?t= 도 무시해서 깃허브 API 를 먼저 (12-15)."""
+    import urllib.request, hashlib
+    base = cfg.get("site_url") or SITE_URL
+
+    def get(name, n):
+        if not cfg.get("site_url"):                        # 시험용 주소를 쓸 땐 API 를 거치지 않는다
+            try:
+                return urllib.request.urlopen(urllib.request.Request(
+                    SITE_API + name + "?ref=main", headers={"User-Agent": "MoonViewer/" + VERSION,
+                                                            "Accept": "application/vnd.github.raw"}), timeout=timeout).read(n)
+            except Exception as e:
+                log("깃허브 API 로 못 받음 — 사이트에서", name, repr(e)[:80])
+        return urllib.request.urlopen(urllib.request.Request(
+            base + name + "?t=%d" % time.time(), headers={"User-Agent": "MoonViewer/" + VERSION}), timeout=timeout).read(n)
+    meta = json.loads(get("latest.json", 4096).decode("utf-8"))
+    ver, sha = str(meta.get("ver", "")), str(meta.get("sha256", ""))
+    if ver_tuple(ver) <= ver_tuple(VERSION):
+        return None
+    if not sig_ok(("%s|%s" % (ver, sha)).encode("ascii"), str(meta.get("sig", ""))):
+        log("사이트 새 버전의 서명이 안 맞음 — 받지 않음", ver)
+        return None
+    code = get("moonview.py", 20 << 20)
+    if hashlib.sha256(code).hexdigest() != sha or file_version(code) != ver:
+        log("사이트에서 받은 파일이 서명과 다름 — 쓰지 않음", ver)
+        return None
+    compile(code, "moonview.py", "exec")
+    return ver, code
+
+
+def site_write(code):
+    """받은 새 코드로 이 파일을 바꾼다 (전 것은 _prev.py 로). → 이 파일 경로"""
+    path = os.path.abspath(__file__)
+    tmp = "%s.site%d" % (path, os.getpid())
+    with open(tmp, "wb") as f:
+        f.write(code)
+    try:
+        import shutil
+        shutil.copy2(path, path[:-3] + "_prev.py")
+    except Exception:
+        pass
+    os.replace(tmp, path)
+    return path
+
+
+def login_self_update():
+    """로그인 창을 열기 전에 사이트 최신으로 (12-15: 로그인 전 PC 는 중계에 안 붙어 업데이트를 못 받아
+    옛 Client 창(회원가입 있는 1.75)이 떴다). 새 버전이면 바꾼 파일로 다시 띄우고 끝날 때까지 기다린다
+    (설치가 이 창이 닫히기를 기다리므로). → 다시 띄웠으면 True"""
+    import subprocess
+    try:
+        got = site_latest(load_cfg(), timeout=8)
+        if not got:
+            return False
+        path = site_write(got[1])
+        log("로그인 창: 사이트 새 버전으로 바꿈", VERSION, "→", got[0])
+    except Exception as e:
+        log("로그인 창: 사이트 확인 못 함 — 이대로", repr(e)[:120])
+        return False
+    subprocess.call([sys.executable, path] + sys.argv[1:], cwd=os.path.dirname(path))
+    return True
 
 
 class Hub:
@@ -739,41 +803,12 @@ class Hub:
             time.sleep(wait)
 
     def site_check(self, v=None):
-        import urllib.request, hashlib, subprocess
-        base = self.cfg.get("site_url") or SITE_URL
-
-        def get(name, n):
-            if not self.cfg.get("site_url"):               # 시험용 주소를 쓸 땐 API 를 거치지 않는다
-                try:
-                    return urllib.request.urlopen(urllib.request.Request(
-                        SITE_API + name + "?ref=main", headers={"User-Agent": "MoonViewer/" + VERSION,
-                                                                "Accept": "application/vnd.github.raw"}), timeout=60).read(n)
-                except Exception as e:
-                    log("깃허브 API 로 못 받음 — 사이트에서", name, repr(e)[:80])
-            return urllib.request.urlopen(urllib.request.Request(
-                base + name + "?t=%d" % time.time(), headers={"User-Agent": "MoonViewer/" + VERSION}), timeout=60).read(n)
-        meta = json.loads(get("latest.json", 4096).decode("utf-8"))
-        ver, sha = str(meta.get("ver", "")), str(meta.get("sha256", ""))
-        if ver_tuple(ver) <= ver_tuple(VERSION):
+        import subprocess
+        got = site_latest(self.cfg)
+        if not got:
             return
-        if not sig_ok(("%s|%s" % (ver, sha)).encode("ascii"), str(meta.get("sig", ""))):
-            log("사이트 새 버전의 서명이 안 맞음 — 받지 않음", ver)
-            return
-        code = get("moonview.py", 20 << 20)
-        if hashlib.sha256(code).hexdigest() != sha or file_version(code) != ver:
-            log("사이트에서 받은 파일이 서명과 다름 — 쓰지 않음", ver)
-            return
-        compile(code, "moonview.py", "exec")
-        path = os.path.abspath(__file__)
-        tmp = "%s.site%d" % (path, os.getpid())
-        with open(tmp, "wb") as f:
-            f.write(code)
-        try:
-            import shutil
-            shutil.copy2(path, path[:-3] + "_prev.py")
-        except Exception:
-            pass
-        os.replace(tmp, path)
+        ver, code = got
+        path = site_write(code)
         log("사이트에서 새 버전 받음", VERSION, "→", ver, "— 내 PC 들에 나눠 주고 중계도 다시 켠다")
         r = self.push_update(v)                            # [모두 업데이트] 로 불렸으면 누른 바둑판에 결과도
         log("사이트 업데이트 나눔", "보냄 %d / 이미 최신 %d / 옛 버전 %d" % (len(r["sent"]), len(r["same"]), len(r["old"])))
@@ -10752,6 +10787,8 @@ def main():
             print("moonview.json 에 암호(token)가 없습니다 — 받은 폴더를 통째로 복사했는지 확인하세요")
             return
         run_setup(cfg)
+        return
+    if ROLE in ("login", "client") and login_self_update():   # 옛 파일이면 최신으로 바꿔 다시 띄웠음
         return
     if ROLE == "login":                                    # 설치 때 뜨는 로그인 창: login manager | login client
         run_login(cfg, args[1] if args[1:2] in (["manager"], ["client"]) else "manager")

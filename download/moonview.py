@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.181"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.182"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -4999,9 +4999,6 @@ def dpapi(data, protect):
 #          바탕화면에 '조종받는 PC 설치 파일'(= 설치 파일 끝에 계정 비밀값을 붙인 것)을 만든다.
 # 조종받는 PC: 그 파일을 실행만 하면 묻는 것 없이 붙는다 (처음 붙은 PC 가 서버 PC 가 된다 — setup.ps1 'acct').
 ACCT_SRV = "https://login.moonviewer.kr"
-ACCT_MAGIC = b"MVACCT01"
-ACCT_BASE_URL = "https://moonviewer.kr/download/MoonViewer_Account_Setup.exe"
-ACCT_EXE_NAME = "문뷰_조종받는PC_설치.exe"
 APP_NAME = "MoonView"                                      # 계정 설치 PC 는 main() 에서 Moon Viewer Manager / Client
 
 
@@ -5255,43 +5252,6 @@ def migrate_watch(cfg):
                     log("이사 실패 — 옛 망으로 되돌림", "돌아옴" if back else "안 돌아옴")
         except Exception as e:
             log("이사 오류", repr(e))
-
-
-def acct_installer_bytes(base_bytes, server, secret, uid):
-    """기본 설치 파일 + 계정 비밀값 (끝에 붙임: 내용 · 길이 4바이트 · 표식). 이미 붙어 있으면 떼고 새로."""
-    data = base_bytes
-    i = data.rfind(ACCT_MAGIC)
-    if i >= 4 and i == len(data) - len(ACCT_MAGIC):
-        (n,) = struct.unpack("<I", data[i - 4:i])
-        data = data[:i - 4 - n]
-    pay = json.dumps({"server": server, "secret": secret, "id": uid}).encode("utf-8")
-    return data + pay + struct.pack("<I", len(pay)) + ACCT_MAGIC
-
-
-def acct_make_installer(cfg, tok, base=None):
-    """조종받는 PC 설치 파일을 바탕화면에 만든다 (새로 만들면 예전 파일은 못 쓴다). → (경로 또는 None, 까닭)"""
-    import urllib.request
-    data = None
-    for p in (base, os.environ.get("MV_SETUP_EXE")):
-        if p and os.path.isfile(p):
-            with open(p, "rb") as f:
-                data = f.read()
-            break
-    if data is None:
-        try:
-            with urllib.request.urlopen(ACCT_BASE_URL, timeout=90) as r:
-                data = r.read()
-        except Exception as e:
-            return None, "설치 파일 원본을 받지 못했습니다 (%r)" % e
-    if data[:2] != b"MZ":
-        return None, "설치 파일 원본이 이상합니다"
-    c, r = acct_call("installer", {}, tok=tok, srv=cfg.get("acct_srv"))
-    if c != 200:
-        return None, r.get("err") or "만들지 못했습니다"
-    out = os.path.join(desktop_dir(), ACCT_EXE_NAME)
-    with open(out, "wb") as f:
-        f.write(acct_installer_bytes(data, r["server"], r["secret"], cfg.get("acct_id") or ""))
-    return out, ""
 
 
 def acct_login_flow(cfg, kind, uid, pw, join=True, board=None, say=lambda t: None, email=""):
@@ -5710,80 +5670,6 @@ def run_login(cfg, mode="manager"):
     root.after(16, anim)
     root.mainloop()
     return st["ok"]
-
-
-# ───────────────────────── 페어링 (손으로 PIN 넣지 않고) ─────────────────────────
-def pair_one(moonlight, addr, user, pw, name):
-    """한 PC 페어링: Moonlight 를 정해둔 PIN 으로 페어링 시작 → 그 PC 의 Sunshine 에 같은 PIN 을 넣는다.
-    돌려주는 것: (성공?, 안내 글)"""
-    import subprocess, ssl, base64, random, urllib.request, urllib.error
-    ctx = ssl._create_unverified_context()                 # Sunshine 인증서는 자기 서명
-    base = "https://%s:47990" % addr
-    auth = base64.b64encode(("%s:%s" % (user, pw)).encode("utf-8")).decode("ascii")
-    mine = tailscale_ip()                                  # 그 PC 가 보는 내 주소 — 내 페어링 요청 고르기용
-
-    def call(method, path, data=None, timeout=8):
-        # Origin·Referer 를 안 붙인다 — 그래야 Sunshine 의 CSRF 검사에 안 걸린다 (브라우저가 아니니까)
-        req = urllib.request.Request(base + path, data=data, method=method, headers={
-            "Authorization": "Basic " + auth, "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, context=ctx, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8") or "{}")
-
-    # 먼저: 아이디·비밀번호 확인 + 이미 쌓여 있던 (지난 시도의) 페어링 요청 번호를 기억 — 그건 건드리지 않는다
-    new_api, before = True, set()
-    try:
-        before = {x.get("id") for x in (call("GET", "/api/pin").get("pairings") or [])}
-    except urllib.error.HTTPError as e:
-        if e.code == 401:
-            return False, "아이디·비밀번호가 틀림"
-        if e.code == 403:
-            return False, "Sunshine 거절 (403 — 원격 접속 막힘)"
-        new_api = False                                    # 옛 Sunshine — 요청 번호 없이 PIN 만
-    except Exception as e:
-        return False, "연결 안 됨 (%s)" % e.__class__.__name__
-
-    pin = "%04d" % random.randint(0, 9999)
-    p = subprocess.Popen([moonlight, "pair", addr, "--pin", pin])
-    posted, why, t0 = False, "Sunshine 이 대답하지 않음", time.time()
-    while not posted and p.poll() is None and time.time() - t0 < 30:
-        time.sleep(1.5)                                    # Moonlight 가 페어링을 시작할 때까지
-        try:
-            body = {"pin": pin, "name": name}
-            if new_api:                                    # 새 Sunshine: 방금 생긴 내 페어링 요청의 번호가 필요
-                fresh = [x for x in (call("GET", "/api/pin").get("pairings") or []) if x.get("id") not in before]
-                pick = [x for x in fresh if mine and mine in str(x.get("address", ""))] or fresh
-                if not pick:
-                    why = "Sunshine 에 새 페어링 요청이 안 보임"
-                    continue
-                body["pairing_id"] = pick[-1]["id"]
-            res = call("POST", "/api/pin", json.dumps(body).encode("utf-8"), timeout=30)
-            if res.get("status") in (True, "true"):
-                posted = True
-            else:
-                why = "Sunshine 이 PIN 을 안 받음: %s" % res
-        except urllib.error.HTTPError as e:
-            msg = ""
-            try:
-                msg = json.loads(e.read().decode("utf-8")).get("error", "")
-            except Exception:
-                pass
-            why = "아이디·비밀번호가 틀림" if e.code == 401 else "Sunshine 거절 (%d %s)" % (e.code, msg)
-            if e.code in (401, 403):
-                break
-        except Exception as e:
-            why = "연결 안 됨 (%s)" % e.__class__.__name__
-    try:
-        code = p.wait(timeout=20)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        code = None
-    if posted:
-        return True, "페어링 완료"
-    if code == 0 and time.time() - t0 < 5:
-        return True, "이미 페어링되어 있음"
-    if p.poll() is None:
-        p.kill()
-    return False, why
 
 
 # ───────────────────────── 보는 쪽 ─────────────────────────
@@ -6455,104 +6341,6 @@ def run_view(cfg):
         show(tab)
         d.focus_force()
 
-    def pair_dialog():
-        """바둑판에 있는 PC 전부와 한 번에 페어링 — Sunshine 아이디·비밀번호만 넣으면 된다 (저장하지 않음)."""
-        d = tk.Toplevel(root)
-        d.title("페어링")
-        d.configure(bg=BG, padx=14, pady=12)
-        d.transient(root)
-        f = ("맑은 고딕", 11)
-        tk.Label(d, text="바둑판에 켜져 있는 PC 전부와 한 번에 페어링합니다.\n"
-                         "게임 PC 의 Sunshine 아이디·비밀번호를 넣으세요 (모든 PC 같은 것).",
-                 bg=BG, fg="#d0d0d0", font=f, justify="left").grid(row=0, column=0, columnspan=2, sticky="w")
-        tk.Label(d, text="아이디", bg=BG, fg="#fff", font=f).grid(row=1, column=0, sticky="e", pady=(10, 3))
-        tk.Label(d, text="비밀번호", bg=BG, fg="#fff", font=f).grid(row=2, column=0, sticky="e", pady=3)
-        e_user = tk.Entry(d, font=f, width=22)
-        e_pw = tk.Entry(d, font=f, width=22, show="*")
-        e_user.grid(row=1, column=1, sticky="w", padx=6, pady=(10, 3))
-        e_pw.grid(row=2, column=1, sticky="w", padx=6, pady=3)
-        e_user.insert(0, cfg.get("pair_user", ""))         # 지난번에 넣은 것 (비밀번호는 암호화해 둔 것을 푼다)
-        try:
-            if cfg.get("pair_pw"):
-                e_pw.insert(0, dpapi(base64.b64decode(cfg["pair_pw"]), False).decode("utf-8"))
-        except Exception:
-            pass
-        # 결과 칸 — 넓게, 줄바꿈, 마우스로 골라 Ctrl+C 복사 가능 (글은 못 고치게)
-        out = tk.Text(d, bg="#000", fg="#fff", font=("맑은 고딕", 10), width=90, height=14, wrap="word",
-                      padx=6, pady=4, insertbackground="#000")
-        out.grid(row=4, column=0, columnspan=2, pady=(10, 0), sticky="nsew")
-        out.bind("<Key>", lambda e: None if (e.state & 0x4 and e.keysym.lower() in ("c", "a")) else "break")
-        d.resizable(True, True)
-        d.grid_columnconfigure(1, weight=1)
-        d.grid_rowconfigure(4, weight=1)
-        lines, done, shown = [], [False], [None]
-
-        def copy_all():
-            d.clipboard_clear()
-            d.clipboard_append("\n".join(lines))
-            copy_btn.configure(text="복사됨 ✔")
-            d.after(1500, lambda: copy_btn.configure(text="결과 복사"))
-
-        copy_btn = tk.Button(d, text="결과 복사", font=("맑은 고딕", 10), command=copy_all)
-        copy_btn.grid(row=5, column=0, columnspan=2, pady=(6, 0))
-
-        def work(user, pw):
-            mine = tailscale_ip()
-            with lock:
-                todo = [a for a in sorted(st["agents"], key=lambda a: (a["no"] or 9999, a["name"]))
-                        if a["online"] and a.get("addr") and a["addr"] != mine]
-            if not todo:
-                lines.append("페어링할 PC 가 없습니다 (켜져 있는 다른 PC 가 없음)")
-            for a in todo:
-                lines.append("%s … 페어링하는 중" % a["name"])
-                ok, why = pair_one(cfg["moonlight"], a["addr"], user, pw, socket.gethostname())
-                lines[-1] = "%s %s — %s" % ("✔" if ok else "✘", a["name"], why)
-                if why == "아이디·비밀번호가 틀림":
-                    lines.append("멈춤: 아이디·비밀번호를 확인하고 다시 누르세요")
-                    break
-            done[0] = True
-
-        def start():
-            if not os.path.exists(cfg["moonlight"]):
-                lines[:] = ["Moonlight 가 없습니다: %s" % cfg["moonlight"]]
-                return
-            if not e_user.get() or not e_pw.get():
-                lines[:] = ["아이디와 비밀번호를 넣으세요"]
-                return
-            if str(btn.cget("state")) == "disabled":         # 이미 도는 중 (엔터 두 번 등)
-                return
-            btn.configure(state="disabled")
-            lines.clear()
-            done[0] = False
-            try:                                           # 다음에 다시 안 넣게 기억 — 비밀번호는 암호화해서
-                cfg["pair_user"] = e_user.get()
-                cfg["pair_pw"] = base64.b64encode(dpapi(e_pw.get().encode("utf-8"), True)).decode("ascii")
-                save_cfg_items({"pair_user": cfg["pair_user"], "pair_pw": cfg["pair_pw"]})
-            except Exception as ex:
-                log("페어링 아이디·비밀번호 저장 실패", repr(ex))
-            threading.Thread(target=work, args=(e_user.get(), e_pw.get()), daemon=True).start()
-
-        def poll():
-            if not d.winfo_exists():
-                return
-            txt = "\n".join(lines)
-            if txt != shown[0]:                            # 바뀔 때만 다시 쓴다 (고르던 글이 풀리지 않게)
-                shown[0] = txt
-                out.delete("1.0", "end")
-                out.insert("1.0", txt)
-                out.see("end")
-            if done[0]:
-                btn.configure(state="normal")
-                done[0] = False
-            d.after(300, poll)
-
-        btn = tk.Button(d, text="모두 페어링", font=("맑은 고딕", 11, "bold"), width=14, command=start)
-        btn.grid(row=3, column=0, columnspan=2, pady=(8, 0))
-        d.bind("<Return>", lambda e: start())               # 엔터 = [모두 페어링]
-        d.bind("<KP_Enter>", lambda e: start())
-        (e_pw if e_user.get() else e_user).focus_set()
-        poll()
-
     def warm_stop_quiet():
         try:
             big_close()
@@ -6610,8 +6398,6 @@ def run_view(cfg):
 
     tk.Button(bar, text="⬆ 모두 업데이트", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
               padx=10, command=update_all).pack(side="right", padx=4, pady=2)
-    tk.Button(bar, text="🔗 페어링", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
-              padx=10, command=pair_dialog).pack(side="right", padx=4, pady=2)
     tk.Button(bar, text="⚙ 환경 설정", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
               padx=10, command=lambda: settings_dialog("hot")).pack(side="right", padx=4, pady=2)
     tk.Label(bar, text="버전 " + ver_disp(VERSION), font=("맑은 고딕", 10), bg=bar.cget("bg"),
@@ -6626,18 +6412,6 @@ def run_view(cfg):
     m_opt.add_command(label="모니터링 화면 설정…", command=lambda: settings_dialog("mon"))
     m_opt.add_command(label="캡처 저장 위치…", command=lambda: settings_dialog("cap"))
     m_opt.add_command(label="번호 정리 (1번부터 겹침 없이)…", command=lambda: renumber_all())
-    if cfg.get("acct_tok"):                                # 계정으로 로그인한 바둑판 (12-14)
-        def mk_inst():
-            from tkinter import messagebox
-            if not messagebox.askyesno("조종받는 PC 설치 파일", "바탕화면에 새로 만듭니다.\n새로 만들면 예전에 만든 설치 파일은 더 못 씁니다 (이미 붙은 PC 는 그대로).\n만들까요?", parent=root):
-                return
-
-            def th():
-                path, why = acct_make_installer(cfg, acct_tok(cfg))
-                root.after(0, lambda: messagebox.showinfo("조종받는 PC 설치 파일", ("바탕화면에 '%s' 를 만들었습니다.\n조종할 PC 에서 실행하세요 (남에게 주지 마세요)" % ACCT_EXE_NAME) if path else ("만들지 못했습니다: " + why), parent=root))
-            threading.Thread(target=th, daemon=True).start()
-        m_opt.add_separator()
-        m_opt.add_command(label="조종받는 PC 설치 파일 만들기…", command=mk_inst)
     menubar.add_cascade(label="옵션", menu=m_opt)
     m_view = tk.Menu(menubar, tearoff=0)
     m_view.add_command(label="메인 리스트", command=lambda: show_tab("list"))
@@ -10689,8 +10463,7 @@ def run_view(cfg):
             big["pid"] = None
             big["req"] = 0
             want_size(now=True)                            # 멈췄던 큰 사진 다시
-            big["cap"].configure(fg="#ff8080", text="%s — 부드러운 화면(Moonlight)이 안 붙어 일반 화면으로 계속합니다 "
-                                                    "(🔗 페어링 확인)" % big["name"])
+            big["cap"].configure(fg="#ff8080", text="%s — 부드러운 화면(Moonlight)이 안 붙어 일반 화면으로 계속합니다" % big["name"])
             big["win"].title(big["cap"].cget("text"))      # 윗줄이 없으니 제목줄에
 
     loopm = {"t": 0.0, "gap": 0.0, "n": 0, "log": time.time()}
@@ -10997,7 +10770,7 @@ def main():
             from tkinter import messagebox
             r_ = tk.Tk()
             r_.withdraw()
-            messagebox.showinfo("문뷰", "아직 붙은 PC 가 없습니다.\n바탕화면의 '%s' 를 조종할 PC 에서 실행하세요." % ACCT_EXE_NAME)
+            messagebox.showinfo("Moon Viewer", "아직 바둑판에 붙은 PC 가 없습니다.\n바둑판에 띄울 PC 에 Moon Viewer Client 를 설치하세요.")
             r_.destroy()
             return
     for i in range(1, len(args) - 1, 2):                    # --name 값 --no 값 … (시험용)

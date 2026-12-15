@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.177"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.178"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -6610,8 +6610,6 @@ def run_view(cfg):
         tab_paint()
         for f in (grid, lst_fr, copy_fr):
             f.pack_forget()
-        if name != "copy":
-            copy_mirror_stop()
         if name == "list":
             lst_fr.pack(fill="both", expand=True, padx=4, pady=4)
             view["lst_t"] = 0.0
@@ -6621,163 +6619,120 @@ def run_view(cfg):
         else:
             grid.pack(fill="both", expand=True, padx=4, pady=4)
 
-    # ── 메인 복사: 한 PC 화면에서 누르면 체크한 PC 들도 같은 자리를 동시에 누른다 (집 메인 PC 는 빠짐) ──
-    copy = {"on": False, "ids": set(cfg.get("copy_ids") or []), "vars": {}, "sig": None, "down": set()}
+    # ── 메인 복사 (12-15 개편): PC 를 한 번 누르면 '따라 누르기', 한 번 더 누르면 '메인'.
+    #    메인은 1:1 큰 창으로 띄우고, 그 창에서 누르는 자리를 따라 누르기 PC 들이 같이 누른다 (집 메인 PC 는 빠짐) ──
+    copy = {"on": False, "ids": set(cfg.get("copy_ids") or []), "main_id": cfg.get("copy_main") or None, "sig": None, "down": set()}
 
     def copy_skip(a):
         """메인 복사에 넣지 않는 PC — 집 메인 PC(중계)·지금 이 PC."""
         ad = a.get("addr") or ""
         return ad and (ad == cfg["hub"] or ad == warm["mine"]) or a["id"].upper() == socket.gethostname().upper()
 
+    def copy_save():
+        if copy["main_id"] not in copy["ids"]:
+            copy["main_id"] = None
+        save_cfg_items({"copy_ids": sorted(copy["ids"]), "copy_main": copy["main_id"] or ""})
+
+    def copy_tap(aid):
+        """PC 칸 누름: 안 고름 → 따라 누르기 → 메인 → 안 고름. 메인은 하나 — 새 메인을 고르면 전 메인은 따라 누르기로."""
+        if aid not in copy["ids"]:
+            copy["ids"].add(aid)
+        elif copy["main_id"] != aid:
+            copy["main_id"] = aid
+        else:
+            copy["ids"].discard(aid)
+            copy["main_id"] = None
+        copy_save()
+        copy_build(True)
+
     def copy_build(force=False):
         with lock:
             ags = [a for a in sorted(st["agents"], key=lambda a: (a["no"] or 9999, a["name"])) if not copy_skip(a)]
-        sig = tuple((a["id"], a["name"], a["online"]) for a in ags)
+        sig = (tuple((a["id"], a["name"], a["no"], a["online"]) for a in ags), copy["on"], copy["main_id"], tuple(sorted(copy["ids"])))
         if sig == copy["sig"] and not force:
             return
         copy["sig"] = sig
-        if not copy.get("cv"):                             # 메인 화면 칸 (12-14 사용자: 체크한 첫 PC 화면을 여기에 — 누르면 나머지도 같이)
-            copy["head"] = tk.Frame(copy_fr, bg=BG)
-            copy["head"].pack(side="top", fill="x")
-            copy["cap"] = tk.Label(copy_fr, bg=BG, fg="#ffd166", font=("맑은 고딕", 11, "bold"), anchor="w")
-            copy["cap"].pack(side="top", fill="x", padx=6, pady=(6, 2))
-            cv = copy["cv"] = tk.Canvas(copy_fr, bg="#000", highlightthickness=0, cursor="crosshair")
-            cv.pack(side="top", fill="both", expand=True)
-            for b_ in (1, 3):
-                cv.bind("<ButtonPress-%d>" % b_, lambda e, b_=b_: copy_mirror_click(e, "d", b_))
-                cv.bind("<ButtonRelease-%d>" % b_, lambda e, b_=b_: copy_mirror_click(e, "u", b_))
-            root.after(100, copy_mirror_tick)
-        for w in copy["head"].winfo_children():
+        for w in copy_fr.winfo_children():
             w.destroy()
-        top = tk.Frame(copy["head"], bg=BG)
-        top.pack(side="top", fill="x", pady=(2, 8))
-        tk.Button(top, text="동시 클릭 끄기" if copy["on"] else "동시 클릭 켜기", font=("맑은 고딕", 11, "bold"),
-                  bg="#ef4444" if copy["on"] else "#16a34a", fg="#fff", relief="flat", padx=16,
-                  command=copy_toggle).pack(side="left", padx=4)
+        m = copy_main()
+        nf = len([a for a in ags if a["online"] and a["id"] in copy["ids"] and a["id"] != copy["main_id"]])
+        top = tk.Frame(copy_fr, bg=BG)
+        top.pack(side="top", fill="x", pady=(2, 6))
+        if copy["on"]:
+            tk.Button(top, text="■ 동시 클릭 끄기", font=("맑은 고딕", 11, "bold"), bg="#ef4444", fg="#fff", relief="flat",
+                      padx=16, command=copy_toggle).pack(side="left", padx=4)
+            tk.Button(top, text="메인 창 다시 열기", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat", padx=10,
+                      command=copy_start).pack(side="left", padx=4)
+        else:
+            tk.Button(top, text="▶ 메인 창 띄우고 동시 클릭 시작", font=("맑은 고딕", 11, "bold"), bg="#16a34a", fg="#fff",
+                      relief="flat", padx=16, command=copy_start).pack(side="left", padx=4)
 
-        def all_set(v):
-            copy["ids"] = {a["id"] for a in ags} if v else set()
-            save_cfg_items({"copy_ids": sorted(copy["ids"])})
+        def all_follow():
+            copy["ids"] |= {a["id"] for a in ags}
+            copy_save()
             copy_build(True)
-        tk.Button(top, text="모두 체크", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat", padx=10,
-                  command=lambda: all_set(True)).pack(side="left", padx=4)
-        tk.Button(top, text="모두 해제", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat", padx=10,
-                  command=lambda: all_set(False)).pack(side="left", padx=4)
-        tk.Label(top, bg=BG, fg="#c9d1d9", font=("맑은 고딕", 10), justify="left",
-                 text="체크한 첫 번째 PC 화면이 아래에 나옵니다 — 그 화면을 누르면 그 PC 를 누르고,\n"
-                      "[동시 클릭 켜기] 면 체크한 나머지 PC 들도 같은 자리를 누릅니다 (왼쪽·오른쪽 클릭만 · 집 메인 PC 는 빠짐)."
-                 ).pack(side="left", padx=12)
-        box = tk.Frame(copy["head"], bg=BG)
-        box.pack(side="top", fill="both", expand=True)
-        copy["vars"].clear()
-        for i, a in enumerate(ags):
-            v = tk.BooleanVar(value=a["id"] in copy["ids"])
 
-            def changed(aid=a["id"], var=v):
-                (copy["ids"].add if var.get() else copy["ids"].discard)(aid)
-                save_cfg_items({"copy_ids": sorted(copy["ids"])})
-                copy["t"] = 0.0                            # 메인 PC 가 바뀌었을 수 있다 — 바로 다시 고른다
-            txt = ("%d " % a["no"] if a["no"] else "") + a["name"] + ("" if a["online"] else "  (끊김)")
-            tk.Checkbutton(box, text=txt, variable=v, command=changed, bg=BG, fg="#fff" if a["online"] else "#888",
-                           selectcolor="#1f6feb", activebackground=BG, activeforeground="#fff", anchor="w",
-                           font=("맑은 고딕", 10)).grid(row=i // 6, column=i % 6, sticky="w", padx=8, pady=1)
-            copy["vars"][a["id"]] = v
+        def all_clear():
+            copy["ids"].clear()
+            copy_save()
+            copy_build(True)
+        tk.Button(top, text="모두 따라 누르기", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat", padx=10,
+                  command=all_follow).pack(side="left", padx=4)
+        tk.Button(top, text="모두 해제", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat", padx=10,
+                  command=all_clear).pack(side="left", padx=4)
+        tk.Label(top, bg=BG, fg="#c9d1d9", font=("맑은 고딕", 10), justify="left",
+                 text="PC 를 한 번 누르면 파랑 '따라 누르기', 한 번 더 누르면 주황 '메인', 또 누르면 해제.\n"
+                      "메인은 큰 창으로 뜨고, 그 창에서 누르는 자리를 따라 누르기 PC 들이 같이 누릅니다 (왼쪽·오른쪽 클릭)."
+                 ).pack(side="left", padx=12)
+        cap = ("메인: %s%s   ·   따라 누르기 %d대" % (("%d " % m["no"]) if m["no"] else "", m["name"], nf)) if m else \
+              "메인 PC 를 고르세요 — PC 를 두 번 누르면 메인(주황)이 됩니다"
+        if copy["on"]:
+            cap += "   ·   ● 동시 클릭 켜짐"
+        tk.Label(copy_fr, text=cap, bg=BG, fg="#ffd166" if m else "#ff9a9a", font=("맑은 고딕", 12, "bold"),
+                 anchor="w").pack(side="top", fill="x", padx=8, pady=(2, 8))
+        box = tk.Frame(copy_fr, bg=BG)
+        box.pack(side="top", fill="both", expand=True, padx=4)
+        for c_ in range(6):
+            box.grid_columnconfigure(c_, weight=1, uniform="cp")
+        for i, a in enumerate(ags):
+            if a["id"] == copy["main_id"]:
+                tag, bg_, fg_ = "★ 메인", "#ff6a00", "#fff"
+            elif a["id"] in copy["ids"]:
+                tag, bg_, fg_ = "따라 누르기", "#1f6feb", "#fff"
+            else:
+                tag, bg_, fg_ = "", "#2a2d34", "#c9d1d9"
+            if not a["online"]:
+                fg_ = "#888"
+            txt = (("%d " % a["no"]) if a["no"] else "") + a["name"] + ("  (끊김)" if not a["online"] else "")
+            t_ = tk.Label(box, text=txt + ("\n" + tag if tag else "\n "), bg=bg_, fg=fg_, font=("맑은 고딕", 10, "bold"),
+                          cursor="hand2", pady=8, wraplength=200, justify="center")
+            t_.grid(row=i // 6, column=i % 6, sticky="nsew", padx=3, pady=3)
+            t_.bind("<Button-1>", lambda e, aid=a["id"]: copy_tap(aid))
 
     def copy_toggle():
         copy["on"] = not copy["on"]
         copy["down"].clear()
         (tap.start if copy["on"] else tap.stop)()
-        log("메인 복사", "켬" if copy["on"] else "끔", len(copy_targets()))
+        log("메인 복사", "켬" if copy["on"] else "끔", "메인", copy["main_id"], "따라 누르기", len(copy_targets()) - (1 if copy_main() else 0))
         tab_paint()
         copy_build(True)
 
+    def copy_start():
+        """메인 PC 를 큰 창으로 띄우고 동시 클릭을 켠다."""
+        m = copy_main()
+        if not m:
+            from tkinter import messagebox
+            messagebox.showinfo("메인 복사", "먼저 메인 PC 를 고르세요.\nPC 를 두 번 누르면 주황색 '메인'이 됩니다.", parent=root)
+            return
+        if not copy["on"]:
+            copy_toggle()
+        big_open(m)
+
     def copy_main():
-        """체크한 PC 중 첫 번째(번호 순)·켜진 것 — 메인 복사 화면에 띄울 PC."""
+        """메인으로 고른 PC (켜져 있을 때만)."""
+        mid = copy["main_id"]
         with lock:
-            ags = sorted((a for a in st["agents"] if a["online"] and a["id"] in copy["ids"] and not copy_skip(a)),
-                         key=lambda a: (a["no"] or 9999, a["name"]))
-        return ags[0] if ags else None
-
-    def copy_mirror_stop():
-        if copy.get("focus") and not big["win"] and st["focus"][0] == copy["focus"]:
-            send_focus(None)
-        copy["focus"] = None
-
-    def copy_mirror_tick():
-        """메인 복사 탭이 보이는 동안만 — 메인 PC 큰 그림을 받아 칸에 맞춰 그린다 (큰 창이 열려 있으면 그쪽이 먼저)."""
-        root.after(60, copy_mirror_tick)
-        if view["tab"] != "copy" or not copy.get("cv"):
-            return
-        cv = copy["cv"]
-        W, H = cv.winfo_width(), cv.winfo_height()
-        if W < 50 or H < 50:
-            return
-        now = time.time()
-        if now - copy.get("t", 0.0) > 1.0:                 # 1초마다 메인 PC 다시 확인
-            copy["t"] = now
-            m = copy_main()
-            copy["main"] = m
-            n = len([t for t in copy_targets() if not m or t != m["id"]])
-            copy["cap"].configure(text=("메인: %s%s   →   누르면 %s" % (("%d " % m["no"]) if m["no"] else "", m["name"],
-                                        ("체크한 나머지 %d대도 같은 자리를 누릅니다 ● 동시 클릭 켜짐" % n) if copy["on"] else "이 PC 만 누릅니다 (동시 클릭 꺼짐)"))
-                                  if m else "위에서 PC 를 체크하세요 — 체크한 첫 번째 PC 화면이 여기에 나옵니다")
-            want = m["id"] if m else None
-            if not big["win"] and want and (st["focus"][0] != want or st["focus"][1] != min(W, 1920)):
-                send_focus(want, min(W, 1920))
-            elif not want:
-                copy_mirror_stop()
-            copy["focus"] = want
-            if not m:
-                cv.delete("all")
-                copy["img"] = None
-        m = copy.get("main")
-        if not m or big["win"]:
-            return
-        with lock:
-            b = st["big"] if st["big"] and st["big"][0] == m["id"] else None
-            if b:
-                st["big"] = None
-            th = st["thumbs"].get(m["id"])
-        jpg = b[1] if b else (th if not copy.get("got_big") or copy.get("img_id") != m["id"] else None)
-        if not jpg or jpg is copy.get("last_jpg"):
-            return
-        copy["last_jpg"] = jpg
-        copy["got_big"] = bool(b)
-        try:
-            im = Image.open(io.BytesIO(jpg)).convert("RGB")
-            k = min(W / im.width, H / im.height)
-            w2, h2 = max(1, int(im.width * k)), max(1, int(im.height * k))
-            im = im.resize((w2, h2), Image.BILINEAR)
-            ph = ImageTk.PhotoImage(im, master=root)
-            x0, y0 = (W - w2) // 2, (H - h2) // 2
-            if copy.get("img_item") and copy.get("img_wh") == (W, H):
-                cv.itemconfigure(copy["img_item"], image=ph)
-                cv.coords(copy["img_item"], x0, y0)
-            else:
-                cv.delete("all")
-                copy["img_item"] = cv.create_image(x0, y0, image=ph, anchor="nw")
-                copy["img_wh"] = (W, H)
-            copy["img"], copy["img_id"], copy["box"] = ph, m["id"], (x0, y0, w2, h2)
-        except Exception as ex:
-            log("메인 복사 화면 오류", repr(ex)[:120])
-
-    def copy_mirror_click(e, t, b):
-        m, bx = copy.get("main"), copy.get("box")
-        if not m or not bx or copy.get("img_id") != m["id"]:
-            return
-        x, y = (e.x - bx[0]) / bx[2], (e.y - bx[1]) / bx[3]
-        if t == "d" and not (0 <= x <= 1 and 0 <= y <= 1):
-            return
-        x, y = round(min(1.0, max(0.0, x)), 5), round(min(1.0, max(0.0, y)), 5)
-        if t == "d":
-            copy.setdefault("mdown", set()).add(b)
-        elif b not in copy.get("mdown", set()):
-            return
-        else:
-            copy["mdown"].discard(b)
-        send_ev(m["id"], {"t": t, "b": b, "x": x, "y": y})
-        if copy["on"]:
-            copy_send(m["id"], t, b, x, y)
+            return next((a for a in st["agents"] if mid and a["id"] == mid and a["online"] and not copy_skip(a)), None)
 
     def copy_targets():
         with lock:
@@ -6835,6 +6790,8 @@ def run_view(cfg):
         elif not copy.get("moon"):
             return
         src, ox, oy, vw, vh = copy["moon"]
+        if src != copy["main_id"]:                         # 메인으로 고른 PC 의 고화질 창에서 누른 것만 따라 누른다
+            return
         copy_send(src, t, b, (x - ox) / vw, (y - oy) / vh)
 
     # ── 메인 리스트: PC 마다 CPU·램·남은 용량·해상도·켜진 시간 ──
@@ -9950,7 +9907,7 @@ def run_view(cfg):
                     send_msg(s, T_INPUT, json.dumps(ev).encode("utf-8"))
             except Exception:
                 pass
-            if copy["on"] and ev.get("t") in ("d", "u") and "x" in ev and not big.get("crop"):   # [메인 복사]
+            if copy["on"] and big["aid"] == copy["main_id"] and ev.get("t") in ("d", "u") and "x" in ev and not big.get("crop"):   # [메인 복사] 메인 창에서 누른 것만
                 copy_send(big["aid"], ev["t"], ev.get("b"), ev["x"], ev["y"])
 
     def release_all():

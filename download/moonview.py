@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.180"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.181"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -95,6 +95,9 @@ def ver_tuple(v):
 
 
 SITE_URL = "https://moonviewer.kr/download/"
+# 사이트(깃허브 페이지)는 파일을 10분까지 옛것으로 붙잡아 두고 ?t= 를 붙여도 무시한다 (12-15 실측) —
+# 같은 저장소를 깃허브 API 로 먼저 받는다 (붙잡는 시간 60초). 안 되면 사이트에서. 서명을 보니 어디서 받든 안전.
+SITE_API = "https://api.github.com/repos/moonviewer-kr/moonviewer-kr.github.io/contents/download/"
 SIGN_N = int("ddf3d218de9c6266c8f36f941622699233918a6729cfd5ea8d7bd14ba32e2f1a6fe67919c2d34754ae2f64214a10b853b4b4cb6d9a127cb8c7339efbb62981ecf8292c811df9d7dcf533211673df1928ff65ccb277ee028d8aca2299d837bbf961be9fde133178608bf096f884622e65bf7ddec6653c722f9d8aa248f13511443058cd84745d5433ce4174fefceecdbb6bff072bd36c3259f3ce3cbf9622e2eb900751c96e7246ff5ce07b1d7dbbb2a10c8d528656e24bc2fd64b5b4931597420cbe5c4ffd522b51ed8e4fa83a9f5a7fc3d76c86cecfff1b9389f4b9a6715ff7955dcbc7cd34997a8c235c5590bf6b2bf64e3d84c7fc6fca78b90d18f52590e70731efc88b9202ccb267bb60cc3a4092528e4d8a26d72d8b711823e1604df76bbf49dca946466ebb2da7d333f5523e72c46421e5818fb900c5366aa09a19007cb60d3d2a6f72bac6f3790d3d477cb1e81a09d58a609517c93e67095d0cd0fc1a41763ec3125f34cf317c00820404e4c5d2c873fd23986febcefdad407a7af9d9", 16)   # 업데이트 서명 확인용 공개 열쇠 (서명 열쇠는 개발자 PC 에만)
 
 
@@ -738,8 +741,17 @@ class Hub:
     def site_check(self, v=None):
         import urllib.request, hashlib, subprocess
         base = self.cfg.get("site_url") or SITE_URL
-        get = lambda name, n: urllib.request.urlopen(urllib.request.Request(
-            base + name + "?t=%d" % time.time(), headers={"User-Agent": "MoonViewer/" + VERSION}), timeout=60).read(n)
+
+        def get(name, n):
+            if not self.cfg.get("site_url"):               # 시험용 주소를 쓸 땐 API 를 거치지 않는다
+                try:
+                    return urllib.request.urlopen(urllib.request.Request(
+                        SITE_API + name + "?ref=main", headers={"User-Agent": "MoonViewer/" + VERSION,
+                                                                "Accept": "application/vnd.github.raw"}), timeout=60).read(n)
+                except Exception as e:
+                    log("깃허브 API 로 못 받음 — 사이트에서", name, repr(e)[:80])
+            return urllib.request.urlopen(urllib.request.Request(
+                base + name + "?t=%d" % time.time(), headers={"User-Agent": "MoonViewer/" + VERSION}), timeout=60).read(n)
         meta = json.loads(get("latest.json", 4096).decode("utf-8"))
         ver, sha = str(meta.get("ver", "")), str(meta.get("sha256", ""))
         if ver_tuple(ver) <= ver_tuple(VERSION):

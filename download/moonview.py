@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.171"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.172"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -1735,6 +1735,10 @@ def vid_send(cfg, req):
                 cpu_["pk"] = 0
                 if vu[0] and vu[0].on:
                     st5["UDP"] = dict(vu[0].st)
+                if INLAG["n"]:                             # 조작이 이 PC 에서 밀렸나 — 늦음 = 가장 빨리 온 조작보다 얼마나 늦게 처리됐나
+                    st5["조작"] = {"수": INLAG["n"], "늦음최대ms": round(INLAG["max"]), "건너뜀": INLAG["drop"],
+                                  "처리최대ms": round(INLAG["slow"], 1)}
+                    INLAG.update(n=0, max=0.0, drop=0, slow=0.0)
                 tsend(T_VINFO, json.dumps({"stat": st5}).encode("utf-8"))
                 sk.update(t=time.time(), cap=0, enc=0, enc_s=0.0, send_s=0.0)
 
@@ -2130,9 +2134,31 @@ def vid_send(cfg, req):
             vid_prio(False)
 
 
+INLAG = {"n": 0, "max": 0.0, "drop": 0, "slow": 0.0, "b0": float("inf"), "b1": float("inf"), "bt": 0.0}   # 조작이 이 PC 에서 얼마나 늦게 처리되나 (12-15)
+
+
+def inlag_note(ev):
+    """바둑판이 보낸 때(ts, 그쪽 시계 ms)와 받은 때의 차이 — 두 PC 시계가 달라도 '가장 빨랐던 것'을 바닥으로 빼면 밀린 시간만 남는다."""
+    ts = ev.pop("ts", None)
+    if not isinstance(ts, (int, float)):
+        return
+    w, now = INLAG, time.time() * 1000
+    d = now - ts
+    if now - w["bt"] > 30000:                              # 바닥값은 최근 30~60초 것만 (시계가 조금씩 어긋나도 따라가게)
+        w["b0"], w["b1"], w["bt"] = w["b1"], d, now
+    w["b1"] = min(w["b1"], d)
+    w["n"] += 1
+    w["max"] = max(w["max"], d - min(w["b0"], w["b1"]))
+
+
 def agent_reader(s, focus):
     """중계가 보내는 "크게 보내줘(폭)/그만(0)" 을 듣는다."""
     buf = b""
+    try:                                                   # 조작 받기는 게임보다 먼저 — CPU 100% 인 PC 에서 마우스가 밀려 쌓이지 않게 (12-15 '연달아 누르면 렉이 쌓임')
+        import ctypes
+        ctypes.windll.kernel32.SetThreadPriority(ctypes.windll.kernel32.GetCurrentThread(), 2)
+    except Exception:
+        pass
     try:
         while True:
             try:
@@ -2142,13 +2168,24 @@ def agent_reader(s, focus):
             if not chunk:
                 break
             buf += chunk
+            msgs = []
             while len(buf) >= 4:
                 (n,) = struct.unpack(">I", buf[:4])
                 if n < 1 or n > MAX_MSG:
                     raise ConnectionError("이상한 길이")
                 if len(buf) < 4 + n:
                     break
-                typ, body, buf = buf[4], buf[5:4 + n], buf[4 + n:]
+                msgs.append((buf[4], buf[5:4 + n]))
+                buf = buf[4 + n:]
+            evs = {}
+            for i, (typ, body) in enumerate(msgs):
+                if typ == T_INPUT:
+                    try:
+                        evs[i] = json.loads(body.decode("utf-8"))
+                    except Exception:
+                        evs[i] = None
+            last_pos = max((i for i, e in evs.items() if isinstance(e, dict) and "x" in e), default=-1)
+            for i, (typ, body) in enumerate(msgs):
                 if typ == T_FOCUS:
                     f = json.loads(body.decode("utf-8"))
                     focus["w"] = max(0, min(BIG_MAXW, int(f.get("w") or 0)))
@@ -2168,10 +2205,19 @@ def agent_reader(s, focus):
                     if focus.get("fq"):
                         focus["fq"].put(body)
                 elif typ == T_INPUT:
+                    ev = evs.get(i)
+                    if not isinstance(ev, dict):
+                        continue
+                    inlag_note(ev)
+                    if ev.get("t") == "m" and i < last_pos:   # 뒤에 더 새 위치가 벌써 와 있다 — 밀린 이동은 건너뛰고 최신 자리로 (누름·뗌은 하나도 안 버림)
+                        INLAG["drop"] += 1
+                        continue
+                    t1 = time.perf_counter()
                     try:
-                        do_input(crop_input(json.loads(body.decode("utf-8")), focus.get("rect")))
+                        do_input(crop_input(ev, focus.get("rect")))
                     except Exception as e:
                         log("조작 실패", repr(e))
+                    INLAG["slow"] = max(INLAG["slow"], (time.perf_counter() - t1) * 1000)
                     focus["ev"].set()                      # 누른 결과를 바로 찍어 보낸다
     except Exception:
         pass
@@ -9696,6 +9742,7 @@ def run_view(cfg):
         s = st["sock"]
         if s and big["win"] and big["ctl"]:
             ev["id"] = big["aid"]
+            ev["ts"] = int(time.time() * 1000)                 # 게임 PC 가 조작이 얼마나 밀려 처리되는지 잰다 (12-15)
             try:
                 with slock:
                     send_msg(s, T_INPUT, json.dumps(ev).encode("utf-8"))

@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.175"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.176"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -5480,7 +5480,7 @@ def run_login(cfg, mode="manager"):
                 hint_no.grid(row=i, column=1, sticky="e", padx=(px(80), 0))
         kind_l.config(text=("회원가입" if st["mode"] == "signup" else "로그인"))
         btn.config(text="가입하기" if st["mode"] == "signup" else "로그인")
-        sw.config(text="이미 아이디가 있어요 — 로그인" if st["mode"] == "signup" else "처음이세요? 회원가입")
+        sw.config(text="" if is_cli else ("이미 아이디가 있어요 — 로그인" if st["mode"] == "signup" else "처음이세요? 회원가입"))   # Client 는 가입 없이 로그인만 — 가입은 Manager 에서 (12-15 사용자·베타 '부컴에 깔 때 회원가입 창이 귀찮다')
         for w in (c_board, bar, msg, foot):
             w.pack_forget()
         if mode == "manager":
@@ -5493,9 +5493,11 @@ def run_login(cfg, mode="manager"):
     def set_mode(m):
         if st["busy"] or st["done"]:
             return
+        if is_cli:
+            m = "login"
         st["mode"] = m
         msg.config(text="아이디는 영어 소문자·숫자 4~20자로 새로 만드세요. 메일은 문제가 생겼을 때 연락용이고 로그인엔 쓰지 않습니다."
-                   if m == "signup" else "", fg=SUB)
+                   if m == "signup" else ("Manager 에서 쓰는 아이디·비밀번호 그대로 넣으세요" if is_cli and not e_id.get() else ""), fg=SUB)
         lay()
         (e_id if not e_id.get() else e_pw).focus_set()
 

@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.176"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.177"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -324,7 +324,7 @@ class Hub:
                     continue
                 no = max(0, min(9999, int(it.get("no") or 0)))
                 name = str(it.get("name") or "").strip()[:80]
-                self.ren[aid] = {"no": no, "name": name}
+                self.ren[aid] = {"no": no, "name": name, "base": list(self.agents[aid].get("orig") or ())}
                 self.apply_ren(aid, self.agents[aid])
                 log("번호·이름 바꿈", aid, no, name)
             for aid in f.get("reset") or []:
@@ -402,6 +402,11 @@ class Hub:
             a.update(name=str(h.get("name") or aid)[:80], no=int(h.get("no") or 0),
                      online=True, sock=c, addr=str(h.get("addr") or "")[:64], ver=str(h.get("ver") or "")[:20])
             a["orig"] = (a["no"], a["name"])               # 그 PC 가 설치 때 정한 번호·이름
+            r_ = self.ren.get(aid)
+            if r_ and r_.get("base") and tuple(r_["base"]) != a["orig"]:   # 그 PC 에서 번호·이름을 새로 정함 (12-15 베타: 바꿔도 바둑판엔 옛 번호)
+                self.ren.pop(aid, None)
+                save_cfg_items({"rename": dict(self.ren)})
+                log("번호·이름: 그 PC 가 새로 정해서 바둑판에서 바꾼 것을 지움", aid, a["orig"])
             self.apply_ren(aid, a)
         log("수신 붙음", aid, a["name"], addr[0], *(["알림: " + str(h["sq"])[:90]] if h.get("sq") else []))
         self.push_list()
@@ -5023,6 +5028,31 @@ def acct_refresh(cfg):
     return c == 200
 
 
+SLOT_SYNC = {"last": None}
+
+
+def acct_sync_slots(cfg, agents):
+    """계정 바둑판: 지금 바둑판의 번호·이름을 계정 서버 자리표에 그대로 (바뀐 때만, 뒤에서).
+    바둑판에서 번호를 바꿔도 서버엔 옛 번호가 남아 새 PC 에 그 번호를 줄 수 없었다 (12-15 베타)."""
+    if not cfg.get("acct_tok"):
+        return
+    lst = sorted((str(a.get("addr") or ""), int(a.get("no") or 0), str(a.get("name") or "")[:30])
+                 for a in agents if str(a.get("addr") or "").startswith("100."))
+    if not lst or lst == SLOT_SYNC["last"]:
+        return
+    SLOT_SYNC["last"] = lst
+
+    def th():
+        c, r = acct_call("slots_sync", {"slots": [{"ip": ip, "no": no, "name": nm} for ip, no, nm in lst]},
+                         tok=acct_tok(cfg), srv=cfg.get("acct_srv"), timeout=10)
+        if c != 200:
+            SLOT_SYNC["last"] = None                       # 다음 목록 때 다시
+            log("계정: 번호 맞추기 실패", c, str(r.get("err", ""))[:80])
+        else:
+            log("계정: 번호 맞춤", r.get("n"))
+    threading.Thread(target=th, daemon=True).start()
+
+
 def ts_ctrl():
     """지금 Tailscale 이 붙어 있는 관리 서버 주소 (모르면 빈 글)."""
     try:
@@ -5860,6 +5890,7 @@ def run_view(cfg):
                         with lock:
                             st["agents"] = json.loads(body.decode("utf-8"))
                             st["relayout"] = True
+                        acct_sync_slots(cfg, st["agents"])
                     elif typ == T_UPDATE:
                         st["upd"] = json.loads(body.decode("utf-8"))
                     elif typ == T_STAT:

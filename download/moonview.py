@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.183"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.184"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -6021,7 +6021,6 @@ def run_view(cfg):
     grid = tk.Frame(root, bg=BG)
     grid.pack(fill="both", expand=True, padx=4, pady=4)
     lst_fr = tk.Frame(root, bg=BG)                         # [메인 리스트] — 보일 때만 grid 자리에
-    copy_fr = tk.Frame(root, bg=BG)                        # [메인 복사] — 동시 클릭 받을 PC 고르기
     view = {"tab": "grid", "lst_t": 0.0}
     cells, sel, size, hold = {}, [None], [0, 0, 0.0], [0.0]
     opened = {}                                            # 주소 → 띄워둔 Moonlight 번호 (다시 누르면 재접속 없이 앞으로)
@@ -6456,16 +6455,14 @@ def run_view(cfg):
 
     # ── 탭: 메인 리스트 · 메인 그룹 ──
     tab_btn = {}
-    for k, t in (("list", "메인 리스트"), ("grid", "메인 그룹"), ("copy", "메인 복사")):
+    for k, t in (("list", "메인 리스트"), ("grid", "메인 그룹")):
         tab_btn[k] = tk.Button(tabbar, text=t, font=("맑은 고딕", 10, "bold"), relief="flat", padx=14,
                                command=lambda k=k: show_tab(k))
         tab_btn[k].pack(side="left", padx=(4, 0), pady=3)
 
     def tab_paint():
         for k, b in tab_btn.items():
-            on = k == "copy" and copy["on"]
-            b.configure(text="메인 복사 ● 켜짐" if on else b._t,
-                        bg="#ff6a00" if k == view["tab"] else ("#16a34a" if on else "#3a3d44"), fg="#fff")
+            b.configure(bg="#ff6a00" if k == view["tab"] else "#3a3d44", fg="#fff")
 
     for _k, _b in tab_btn.items():
         _b._t = _b.cget("text")
@@ -6473,23 +6470,22 @@ def run_view(cfg):
     def show_tab(name):
         view["tab"] = name
         tab_paint()
-        for f in (grid, lst_fr, copy_fr):
+        for f in (grid, lst_fr):
             f.pack_forget()
         if name == "list":
             lst_fr.pack(fill="both", expand=True, padx=4, pady=4)
             view["lst_t"] = 0.0
-        elif name == "copy":
-            copy_fr.pack(fill="both", expand=True, padx=4, pady=4)
-            copy_build(True)
         else:
             grid.pack(fill="both", expand=True, padx=4, pady=4)
 
-    # ── 메인 복사 (12-15 개편): PC 를 한 번 누르면 '따라 누르기', 한 번 더 누르면 '메인'.
-    #    메인은 1:1 큰 창으로 띄우고, 그 창에서 누르는 자리를 따라 누르기 PC 들이 같이 누른다 (집 메인 PC 는 빠짐) ──
-    copy = {"on": False, "ids": set(cfg.get("copy_ids") or []), "main_id": cfg.get("copy_main") or None, "sig": None, "down": set()}
+    # ── 복사 클릭 (12-15 개편 → 바둑판 안으로): 위 오른쪽 [복사 클릭] 을 누르면 고르기 —
+    #    바둑판에서 PC 를 한 번 누르면 '따라 누르기'(파랑), 두 번 누르면 '메인'(주황). 메인은 1:1 큰 창으로 띄우고,
+    #    그 창에서 누르는 자리를 따라 누르기 PC 들이 같이 누른다 (집 메인 PC 는 빠짐). 칸 위 표시로 한눈에 보인다 ──
+    copy = {"on": False, "pick": False, "ids": set(cfg.get("copy_ids") or []), "main_id": cfg.get("copy_main") or None,
+            "down": set()}
 
     def copy_skip(a):
-        """메인 복사에 넣지 않는 PC — 집 메인 PC(중계)·지금 이 PC."""
+        """복사 클릭에 넣지 않는 PC — 집 메인 PC(중계)·지금 이 PC."""
         ad = a.get("addr") or ""
         return ad and (ad == cfg["hub"] or ad == warm["mine"]) or a["id"].upper() == socket.gethostname().upper()
 
@@ -6498,99 +6494,110 @@ def run_view(cfg):
             copy["main_id"] = None
         save_cfg_items({"copy_ids": sorted(copy["ids"]), "copy_main": copy["main_id"] or ""})
 
-    def copy_tap(aid):
-        """PC 칸 누름: 안 고름 → 따라 누르기 → 메인 → 안 고름. 메인은 하나 — 새 메인을 고르면 전 메인은 따라 누르기로."""
-        if aid not in copy["ids"]:
-            copy["ids"].add(aid)
-        elif copy["main_id"] != aid:
-            copy["main_id"] = aid
-        else:
-            copy["ids"].discard(aid)
-            copy["main_id"] = None
-        copy_save()
-        copy_build(True)
-
-    def copy_build(force=False):
+    def copy_ok(aid):
         with lock:
-            ags = [a for a in sorted(st["agents"], key=lambda a: (a["no"] or 9999, a["name"])) if not copy_skip(a)]
-        sig = (tuple((a["id"], a["name"], a["no"], a["online"]) for a in ags), copy["on"], copy["main_id"], tuple(sorted(copy["ids"])))
-        if sig == copy["sig"] and not force:
+            a = next((x for x in st["agents"] if x["id"] == aid), None)
+        if not a or copy_skip(a):
+            status.configure(text="이 PC 는 복사 클릭에 넣을 수 없습니다 (집 메인 PC · 지금 이 PC)")
+            hold[0] = time.time() + 3
+            return False
+        return True
+
+    def copy_one(aid):
+        """고르는 중 한 번 누름: 안 고름 → 따라 누르기, 따라 누르기·메인 → 해제."""
+        if not copy_ok(aid):
             return
-        copy["sig"] = sig
+        if aid in copy["ids"]:
+            copy["ids"].discard(aid)
+            if copy["main_id"] == aid:
+                copy["main_id"] = None
+        else:
+            copy["ids"].add(aid)
+        copy_save()
+        copy_paint()
+
+    def copy_two(aid):
+        """고르는 중 두 번 누름: 메인 (하나만 — 전 메인은 따라 누르기로)."""
+        if not copy_ok(aid):
+            return
+        copy["ids"].add(aid)
+        copy["main_id"] = aid
+        copy_save()
+        copy_paint()
+
+    copy_fr = tk.Frame(tabbar, bg="#2b2d31")               # 위 오른쪽: [복사 클릭] 과 고르는 동안의 단추들
+    copy_fr.pack(side="right", padx=4)
+
+    def copy_paint():
+        """칸 위 표시(★ 메인 / 따라 누르기) 와 위 오른쪽 단추를 지금 상태대로."""
+        show = copy["pick"] or copy["on"]
+        for k, c in cells.items():
+            tg = c.get("tag")
+            if not tg:
+                continue
+            if show and k == copy["main_id"]:
+                tg.configure(text=" ★ 메인 ", bg="#ff6a00")
+            elif show and k in copy["ids"]:
+                tg.configure(text=" 따라 누르기 ", bg="#1f6feb")
+            else:
+                tg.place_forget()
+                continue
+            tg.place(relx=1.0, x=-3, y=3, anchor="ne")
         for w in copy_fr.winfo_children():
             w.destroy()
-        m = copy_main()
-        nf = len([a for a in ags if a["online"] and a["id"] in copy["ids"] and a["id"] != copy["main_id"]])
-        top = tk.Frame(copy_fr, bg=BG)
-        top.pack(side="top", fill="x", pady=(2, 6))
-        if copy["on"]:
-            tk.Button(top, text="■ 동시 클릭 끄기", font=("맑은 고딕", 11, "bold"), bg="#ef4444", fg="#fff", relief="flat",
-                      padx=16, command=copy_toggle).pack(side="left", padx=4)
-            tk.Button(top, text="메인 창 다시 열기", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat", padx=10,
-                      command=copy_start).pack(side="left", padx=4)
+        B = lambda t, bg, fn, bold=False: tk.Button(copy_fr, text=t, font=("맑은 고딕", 10, "bold" if bold else "normal"),
+                                                    bg=bg, fg="#fff", relief="flat", padx=12, command=fn)
+        nf = len([i for i in copy_targets() if i != copy["main_id"]])
+        if copy["pick"]:
+            tk.Label(copy_fr, text="한 번 클릭 = 따라 누르기(파랑) · 두 번 클릭 = 메인(주황) · 다시 클릭 = 해제   ",
+                     bg="#2b2d31", fg="#ffd166", font=("맑은 고딕", 10)).pack(side="left")
+            B("모두 따라", "#3a3d44", copy_all).pack(side="left", padx=2, pady=3)
+            B("모두 해제", "#3a3d44", copy_clear).pack(side="left", padx=2, pady=3)
+            B("메인 창 다시 열기" if copy["on"] else "▶ 시작", "#16a34a", copy_start, True).pack(side="left", padx=2, pady=3)
+            B("고르기 끝", "#3a3d44", copy_pick).pack(side="left", padx=2, pady=3)
+        elif copy["on"]:
+            B("● 복사 클릭 켜짐 (%d대)" % nf, "#16a34a", copy_pick, True).pack(side="left", padx=2, pady=3)
+            B("■ 끄기", "#ef4444", copy_toggle, True).pack(side="left", padx=2, pady=3)
         else:
-            tk.Button(top, text="▶ 메인 창 띄우고 동시 클릭 시작", font=("맑은 고딕", 11, "bold"), bg="#16a34a", fg="#fff",
-                      relief="flat", padx=16, command=copy_start).pack(side="left", padx=4)
+            B("복사 클릭", "#3a3d44", copy_pick, True).pack(side="left", padx=2, pady=3)
 
-        def all_follow():
-            copy["ids"] |= {a["id"] for a in ags}
-            copy_save()
-            copy_build(True)
+    def copy_pick():
+        """[복사 클릭] — 고르기 켜기/끄기 (바둑판 탭으로)."""
+        copy["pick"] = not copy["pick"]
+        if copy["pick"] and view["tab"] != "grid":
+            show_tab("grid")
+        copy_paint()
 
-        def all_clear():
-            copy["ids"].clear()
-            copy_save()
-            copy_build(True)
-        tk.Button(top, text="모두 따라 누르기", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat", padx=10,
-                  command=all_follow).pack(side="left", padx=4)
-        tk.Button(top, text="모두 해제", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat", padx=10,
-                  command=all_clear).pack(side="left", padx=4)
-        tk.Label(top, bg=BG, fg="#c9d1d9", font=("맑은 고딕", 10), justify="left",
-                 text="PC 를 한 번 누르면 파랑 '따라 누르기', 한 번 더 누르면 주황 '메인', 또 누르면 해제.\n"
-                      "메인은 큰 창으로 뜨고, 그 창에서 누르는 자리를 따라 누르기 PC 들이 같이 누릅니다 (왼쪽·오른쪽 클릭)."
-                 ).pack(side="left", padx=12)
-        cap = ("메인: %s%s   ·   따라 누르기 %d대" % (("%d " % m["no"]) if m["no"] else "", m["name"], nf)) if m else \
-              "메인 PC 를 고르세요 — PC 를 두 번 누르면 메인(주황)이 됩니다"
-        if copy["on"]:
-            cap += "   ·   ● 동시 클릭 켜짐"
-        tk.Label(copy_fr, text=cap, bg=BG, fg="#ffd166" if m else "#ff9a9a", font=("맑은 고딕", 12, "bold"),
-                 anchor="w").pack(side="top", fill="x", padx=8, pady=(2, 8))
-        box = tk.Frame(copy_fr, bg=BG)
-        box.pack(side="top", fill="both", expand=True, padx=4)
-        for c_ in range(6):
-            box.grid_columnconfigure(c_, weight=1, uniform="cp")
-        for i, a in enumerate(ags):
-            if a["id"] == copy["main_id"]:
-                tag, bg_, fg_ = "★ 메인", "#ff6a00", "#fff"
-            elif a["id"] in copy["ids"]:
-                tag, bg_, fg_ = "따라 누르기", "#1f6feb", "#fff"
-            else:
-                tag, bg_, fg_ = "", "#2a2d34", "#c9d1d9"
-            if not a["online"]:
-                fg_ = "#888"
-            txt = (("%d " % a["no"]) if a["no"] else "") + a["name"] + ("  (끊김)" if not a["online"] else "")
-            t_ = tk.Label(box, text=txt + ("\n" + tag if tag else "\n "), bg=bg_, fg=fg_, font=("맑은 고딕", 10, "bold"),
-                          cursor="hand2", pady=8, wraplength=200, justify="center")
-            t_.grid(row=i // 6, column=i % 6, sticky="nsew", padx=3, pady=3)
-            t_.bind("<Button-1>", lambda e, aid=a["id"]: copy_tap(aid))
+    def copy_all():
+        with lock:
+            copy["ids"] |= {a["id"] for a in st["agents"] if not copy_skip(a)}
+        copy_save()
+        copy_paint()
+
+    def copy_clear():
+        copy["ids"].clear()
+        copy_save()
+        copy_paint()
 
     def copy_toggle():
         copy["on"] = not copy["on"]
         copy["down"].clear()
         (tap.start if copy["on"] else tap.stop)()
-        log("메인 복사", "켬" if copy["on"] else "끔", "메인", copy["main_id"], "따라 누르기", len(copy_targets()) - (1 if copy_main() else 0))
-        tab_paint()
-        copy_build(True)
+        log("복사 클릭", "켬" if copy["on"] else "끔", "메인", copy["main_id"], "따라 누르기", len(copy_targets()) - (1 if copy_main() else 0))
+        copy_paint()
 
     def copy_start():
         """메인 PC 를 큰 창으로 띄우고 동시 클릭을 켠다."""
         m = copy_main()
         if not m:
             from tkinter import messagebox
-            messagebox.showinfo("메인 복사", "먼저 메인 PC 를 고르세요.\nPC 를 두 번 누르면 주황색 '메인'이 됩니다.", parent=root)
+            messagebox.showinfo("복사 클릭", "먼저 메인 PC 를 고르세요.\n바둑판에서 PC 를 두 번 누르면 주황색 '메인'이 됩니다.", parent=root)
             return
+        copy["pick"] = False
         if not copy["on"]:
             copy_toggle()
+        else:
+            copy_paint()
         big_open(m)
 
     def copy_main():
@@ -10587,13 +10594,16 @@ def run_view(cfg):
             cap = tk.Label(fr, text=txt, bg="#000", fg="#fff" if a["online"] else "#888",
                            font=("맑은 고딕", 10, "bold"))
             cap.place(x=2, y=2)
-            for w in (lbl, cap):
+            tag = tk.Label(fr, text="", fg="#fff", font=("맑은 고딕", 10, "bold"), cursor="hand2")   # 복사 클릭 표시 (오른쪽 위)
+            for w in (lbl, cap, tag):
                 w.bind("<Enter>", lambda e, k=a["id"]: hover_enter(k))
                 w.bind("<Leave>", lambda e: hover_leave())
-                w.bind("<Button-1>", lambda e, k=a["id"]: tile_click(k))
-                w.bind("<Double-Button-1>", lambda e, k=a["id"]: None if cfg.get("one_click", False) else zoom_up(k))
+                w.bind("<Button-1>", lambda e, k=a["id"]: copy_one(k) if copy["pick"] else tile_click(k))
+                w.bind("<Double-Button-1>", lambda e, k=a["id"]: copy_two(k) if copy["pick"] else
+                       (None if cfg.get("one_click", False) else zoom_up(k)))
                 w.bind("<Button-3>", lambda e, k=a["id"]: pc_menu(e, k))
-            cells[a["id"]] = {"frame": fr, "lbl": lbl, "photo": blank, "cw": cw, "ch": ch}
+            cells[a["id"]] = {"frame": fr, "lbl": lbl, "photo": blank, "cw": cw, "ch": ch, "tag": tag}
+        copy_paint()
 
     ready = {}                                             # 뒤에서 풀고 칸 크기로 줄여 둔 작은 그림 — 바둑판(Tk)은 붙이기만
 
@@ -10669,9 +10679,6 @@ def run_view(cfg):
         if view["tab"] == "list" and time.time() - view["lst_t"] > 2:
             view["lst_t"] = time.time()
             refresh_list()
-        if view["tab"] == "copy" and time.time() - view.get("cp_t", 0) > 2:
-            view["cp_t"] = time.time()
-            copy_build()
         if st.get("upd"):                                   # [모두 업데이트] 결과
             r, st["upd"] = st["upd"], None
             hold[0] = 0.0
@@ -10685,7 +10692,7 @@ def run_view(cfg):
                 on, total, "   ·   고화질 준비 %d/%d" % (warm["ready"], warm["total"]) if cfg["warm"] else "",
                 cfg["hub"], cfg["port"],
                 "연결됨" if st["conn"] else "중계에 연결 안 됨 — 다시 시도 중")
-                + ("   ·   ● 메인 복사 켜짐 (%d대)" % len(copy_targets()) if copy["on"] else ""))
+                + ("   ·   ● 복사 클릭 켜짐 (%d대)" % len(copy_targets()) if copy["on"] else ""))
         root.after(100, tick)                              # 작은 그림이 1초 4장까지 오니 0.1초마다 붙인다
 
     threading.Thread(target=net, daemon=True).start()

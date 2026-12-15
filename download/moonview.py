@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.174"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.175"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -1640,7 +1640,7 @@ def vid_send(cfg, req):
         fps = max(10, min(60, int(req.get("fps") or 60)))
         kbps = max(2000, min(60000, int(req.get("kbps") or 15000)))
         mw = int(req.get("w") or 0)                        # 바둑판이 고른 1:1 화면 폭 (0 = 원래) — CPU 압축일 때만 줄인다
-        ctl = {"rate": max(1, min(fps, int(req.get("rate") or fps))), "ev": threading.Event(), "lv": 0, "ab": False, "key": False}
+        ctl = {"rate": max(1, min(fps, int(req.get("rate") or fps))), "ev": threading.Event(), "lv": 0, "ab": False, "key": False, "lv_me": 0}
         spec = [None]                                      # 지금 압축기 (이름, 옵션, CPU 압축?, 원래 폭, 원래 높이) — 단계가 바뀌면 같은 걸 다른 크기로 다시 만든다
         VID_CTLS.append(ctl)
         vid_one_high(ctl)
@@ -2032,14 +2032,15 @@ def vid_send(cfg, req):
                 th.start()
                 k32.SetThreadPriority(k32.GetCurrentThread(), 2)
                 pts, fstart, last_fr, t_enc = 0, None, None, 0.0
+                me_ = {"t": time.time(), "s": 0.0, "n": 0, "ok": time.time()}
                 while not dead[0]:
                     if way == "auto" and ctl["rate"] < 30 and has_av and (enc.name != "libx264" or other_fast()):   # 미리 받기로 내려감 — 그래픽카드 압축기(그래픽 메모리)를 놓는다. CPU 압축은 그대로 천천히 (F7·F8 바로 선명하게) · 다른 바둑판이 이 PC 를 빠르게 보면 찍기를 내준다 (한 번에 하나만 열림)
                         if f:
                             f.kill()
                         return None
-                    if spec[0] and ctl["lv"] != spec[0][5]:   # 바둑판이 화질 단계를 바꿈
+                    if spec[0] and max(ctl["lv"], ctl["lv_me"]) != spec[0][5]:   # 바둑판이 화질 단계를 바꿈 (또는 이 PC 가 압축을 못 따라감)
                         nm_, op_, px_, w0_, h0_, old_ = spec[0]
-                        lv_ = ctl["lv"]
+                        lv_ = max(ctl["lv"], ctl["lv_me"])
                         try:
                             if VID_LV[old_][1] != VID_LV[lv_][1]:   # 크기가 바뀜 — 같은 압축기를 새 크기로 (첫 장이 키 장이라 바로 이어짐)
                                 enc, fmt = mk_enc(nm_, op_, px_, w0_, h0_, lv_)
@@ -2050,7 +2051,7 @@ def vid_send(cfg, req):
                         except Exception as ex:
                             log("화질 단계 바꾸기 실패", repr(ex)[:120])
                         spec[0] = (nm_, op_, px_, w0_, h0_, lv_)
-                    if ctl["rate"] >= 30 and ctl["lv"] == 0 and ff_can() and not f and not fstart:
+                    if ctl["rate"] >= 30 and ctl["lv"] == 0 and ctl["lv_me"] == 0 and ff_can() and not f and not fstart:
                         res = {}                           # 보는 중으로 올라감 — 그래픽카드 직접 압축을 뒤에서 준비 (그동안 이쪽이 계속 보냄)
                         fstart = threading.Thread(target=lambda r=res: r.update(f=ff_start(fps, kbps, ff_src())), daemon=True)
                         fstart.res = res
@@ -2062,7 +2063,7 @@ def vid_send(cfg, req):
                         if f:
                             f.kill()
                             f = None
-                    cap_ = float(VID_LV[ctl["lv"]][2])     # 밀리는 단계면 장수도 줄인다
+                    cap_ = float(VID_LV[max(ctl["lv"], ctl["lv_me"])][2])   # 밀리는 단계면 장수도 줄인다
                     if (enc.name == "libx264" and fps > 30) or cap_ < fps:   # CPU 압축(바쁜 PC)은 1초 30장까지 — 기다리는 동안 들어온 것 중 최신 장을 쓴다
                         lim_ = (15.0 if cpu_now() >= 97 else 30.0) if enc.name == "libx264" else float(fps)   # 절전을 풀어 게임이 CPU 를 다 쓰는 동안엔 15장으로 물러난다 (12-14 no17)
                         lim_ = min(lim_, cap_)
@@ -2077,6 +2078,7 @@ def vid_send(cfg, req):
                             continue
                         fr = last_fr
                     t_enc = time.time()
+                    tw0 = time.perf_counter()
                     if fmt == "yuv420p":                   # 바둑판(SDL)은 HD 화면을 BT.709 로 그린다 — 기본값(BT.601)으로 바꾸면 초록·빨강이 어둡게 틀어졌다 (12-14 '흐리고 어둡다')
                         fr = fr.reformat(width=enc.width, height=enc.height, format=fmt, dst_colorspace="ITU709", dst_color_range="MPEG")
                     elif fmt != "bgra" or fr.width != enc.width:
@@ -2092,6 +2094,25 @@ def vid_send(cfg, req):
                     t1 = time.perf_counter()
                     pks = enc.encode(fr)
                     t2 = time.perf_counter()
+                    if ctl["rate"] >= 30:                  # 약한 게임 PC — 바꾸기+압축이 장 간격을 못 따라가면 스스로 줄인다 (바둑판이 알아채기 전에)
+                        me_["s"] += t2 - tw0
+                        me_["n"] += 1
+                        if time.time() - me_["t"] >= 2.0:
+                            avg_ = me_["s"] / me_["n"]
+                            gap_ = 1.0 / min(float(fps), float(VID_LV[max(ctl["lv"], ctl["lv_me"])][2]), 30.0 if enc.name == "libx264" else float(fps))
+                            if avg_ > gap_ * 0.6 and ctl["lv_me"] < 2:   # 크기를 줄여야 압축이 가벼워진다 — 바로 1920 단계로
+                                ctl["lv_me"] = 2
+                                me_["ok"] = time.time()
+                                me_["dn"] = me_.get("dn", 0) + 1   # 줄인 횟수 — 여러 번이면 원래 크기로 돌아가기까지 더 오래 기다린다
+                                log("이 PC 가 압축을 못 따라감 (장당 %.0fms) — 스스로 단계 2 (1920)" % (avg_ * 1000))
+                            elif avg_ < gap_ * 0.12 and ctl["lv_me"] > 0:   # 줄인 크기에서 아주 여유 있을 때만 원래 크기로 (오락가락 않게)
+                                if time.time() - me_["ok"] >= min(600, 20 * 2 ** (me_.get("dn", 1) - 1)):
+                                    ctl["lv_me"] = 0
+                                    me_["ok"] = time.time()
+                                    log("압축 여유 생김 (장당 %.0fms) — 원래 크기로" % (avg_ * 1000))
+                            else:
+                                me_["ok"] = time.time()
+                            me_.update(t=time.time(), s=0.0, n=0)
                     for pk in pks:
                         vsend(bytes(pk))
                     n_cap, cap[0] = cap[0], 0
@@ -9480,18 +9501,25 @@ def run_view(cfg):
                     olog("그리기 창 크기", g["csz"], "→", (W, H))
                     u.SetWindowPos(g["ch"], None, 0, 0, W, H, 0x4 | 0x10)
                     g["csz"] = (W, H)
-                if fr.format.name not in ("yuv420p", "yuvj420p"):
+                nv = fr.format.name == "nv12"              # 그래픽카드로 푼 장 — CPU 로 바꾸지 않고 그대로 올린다
+                if not nv and fr.format.name not in ("yuv420p", "yuvj420p"):
                     fr = fr.reformat(format="yuv420p")
-                if g["tsz"] != (fr.width, fr.height):
+                if g["tsz"] != (fr.width, fr.height, nv):
                     if g["tex"]:
                         sdl2.SDL_DestroyTexture(g["tex"])
-                    g["tex"] = sdl2.SDL_CreateTexture(g["ren"], sdl2.SDL_PIXELFORMAT_IYUV, sdl2.SDL_TEXTUREACCESS_STREAMING, fr.width, fr.height)
+                    g["tex"] = sdl2.SDL_CreateTexture(g["ren"], sdl2.SDL_PIXELFORMAT_NV12 if nv else sdl2.SDL_PIXELFORMAT_IYUV,
+                                                      sdl2.SDL_TEXTUREACCESS_STREAMING, fr.width, fr.height)
                     if not g["tex"]:
                         raise RuntimeError(sdl2.SDL_GetError())
-                    g["tsz"] = (fr.width, fr.height)
-                y, cu, cv = fr.planes
-                sdl2.SDL_UpdateYUVTexture(g["tex"], None, ctypes.cast(y.buffer_ptr, P), y.line_size,
-                                          ctypes.cast(cu.buffer_ptr, P), cu.line_size, ctypes.cast(cv.buffer_ptr, P), cv.line_size)
+                    g["tsz"] = (fr.width, fr.height, nv)
+                if nv:
+                    y, cuv = fr.planes
+                    sdl2.SDL_UpdateNVTexture(g["tex"], None, ctypes.cast(y.buffer_ptr, P), y.line_size,
+                                             ctypes.cast(cuv.buffer_ptr, P), cuv.line_size)
+                else:
+                    y, cu, cv = fr.planes
+                    sdl2.SDL_UpdateYUVTexture(g["tex"], None, ctypes.cast(y.buffer_ptr, P), y.line_size,
+                                              ctypes.cast(cu.buffer_ptr, P), cu.line_size, ctypes.cast(cv.buffer_ptr, P), cv.line_size)
                 sdl2.SDL_SetRenderDrawColor(g["ren"], 0, 0, 0, 255)
                 sdl2.SDL_RenderClear(g["ren"])
                 sdl2.SDL_RenderCopy(g["ren"], g["tex"], None, sdl2.SDL_Rect(*disp))
@@ -9538,20 +9566,24 @@ def run_view(cfg):
     abr = {"lv": 0, "t_chg": 0.0, "good": time.time(), "t_flush": 0.0}
 
     def abr_eval(stm, w8, iq):
-        """1초마다: 장이 길에서 밀리나(보낸 때 → 받은 때) · 이 PC 에서 밀리나(받은 때 → 풀 때). 밀리면 한 단계 낮추고, 15초 내내 깨끗하면 한 단계 올린다."""
+        """1초마다: 장이 길에서 밀리나(보낸 때 → 받은 때) · 이 PC 에서 밀리나(받은 때 → 풀 때). 밀리면 한 단계 낮추고, 20초 내내 깨끗하면 한 단계 올린다."""
         import queue
         now = time.time()
-        netb = w8["nmin"] > 0.12 or w8["nmax"] > 0.40      # 모든 장이 0.12초 넘게 늦음 = 길에 줄이 생김
-        locb = w8["lmin"] > 0.08 or w8["lmax"] > 0.30      # 이 PC 가 풀기를 못 따라감 (약한 PC)
+        # 화질이 떨어져도 렉은 안 됨 (12-15 사용자) — 평소 흔들림은 6~10ms 라 문턱을 낮게 잡는다
+        dec_ = w8["dsum"] / w8["dn"] if w8.get("dn") else 0.0
+        netb = w8["nmin"] > 0.06 or w8["nmax"] > 0.25      # 모든 장이 0.06초 넘게 늦음 = 길에 줄이 생김
+        locb = w8["lmin"] > 0.04 or w8["lmax"] > 0.20 or dec_ > 0.02   # 이 PC 가 풀기를 못 따라감 (약한 PC) — 한 장 풀기가 20ms 넘으면 쌓이기 전에 미리
         if netb or locb:
             abr["good"] = now
-            if abr["lv"] < len(VID_LV) - 1 and now - abr["t_chg"] >= 2.0:
+            if abr["lv"] < len(VID_LV) - 1 and now - abr["t_chg"] >= 1.0:
+                if now - abr.get("t_up", 0.0) < 10:        # 올리자마자 다시 밀림 — 이 PC·이 길엔 무리: 다음엔 더 오래 기다렸다 올린다 (오락가락하며 렉 나지 않게)
+                    abr["wait"] = min(abr.get("wait", 20) * 2, 600)
                 abr["lv"] += 1
                 abr["t_chg"] = now
-                log("화질 낮춤 → 단계 %d" % abr["lv"], big.get("name", ""), "길 밀림 %.0f~%.0fms · 이 PC 밀림 %.0f~%.0fms" % (
-                    w8["nmin"] * 1000, w8["nmax"] * 1000, w8["lmin"] * 1000, w8["lmax"] * 1000))
+                log("화질 낮춤 → 단계 %d" % abr["lv"], big.get("name", ""), "길 밀림 %.0f~%.0fms · 이 PC 밀림 %.0f~%.0fms · 풀기 %.0fms" % (
+                    w8["nmin"] * 1000, w8["nmax"] * 1000, w8["lmin"] * 1000, w8["lmax"] * 1000, dec_ * 1000))
                 vid_rate(stm, stm["rate"])
-            if w8["lmax"] > 0.30 and now - abr["t_flush"] >= 3.0:   # 이 PC 에 쌓인 장은 버리고 새 키 장부터 — 쌓인 만큼 늦게 보이던 것을 바로 끊는다
+            if w8["lmax"] > 0.20 and now - abr["t_flush"] >= 3.0:   # 이 PC 에 쌓인 장은 버리고 새 키 장부터 — 쌓인 만큼 늦게 보이던 것을 바로 끊는다
                 abr["t_flush"] = now
                 keep, n_ = [], 0
                 while True:
@@ -9568,10 +9600,11 @@ def run_view(cfg):
                 stm["skip"] = True
                 vid_rate(stm, stm["rate"], key=1)
                 log("밀린 장 %d개 버리고 새 키 장부터" % n_)
-        elif w8["nmax"] < 0.06 and w8["lmax"] < 0.05:
-            if abr["lv"] > 0 and now - abr["good"] >= 15 and now - abr["t_chg"] >= 15:
+        elif w8["nmax"] < 0.04 and w8["lmax"] < 0.03 and dec_ < 0.012:
+            wt_ = abr.get("wait", 20)
+            if abr["lv"] > 0 and now - abr["good"] >= wt_ and now - abr["t_chg"] >= wt_:
                 abr["lv"] -= 1
-                abr["t_chg"] = now
+                abr["t_chg"] = abr["t_up"] = now
                 log("화질 올림 → 단계 %d" % abr["lv"], big.get("name", ""))
                 vid_rate(stm, stm["rate"])
         else:
@@ -9679,8 +9712,19 @@ def run_view(cfg):
                 return
             vid_rate(stm, stm["rate"])                     # 붙는 사이에 보기 ↔ 미리 받기가 바뀌었을 수도 · 보낸 때 표시·화질 단계도 알린다
             s.settimeout(30)
-            ctx = av.CodecContext.create("h264", "r")
-            ctx.thread_type = "SLICE"                      # 장 단위 여러 일꾼은 몇 장씩 늦게 나와서 안 씀
+            ctx = None
+            if cfg.get("hw_dec", True):                    # 그래픽카드로 풀기 — 약한 PC 의 CPU 를 아낀다 (12-15 실측: CPU 3.8 → 0.9ms/장, 늦게 나오는 장 0)
+                for hw_ in ("dxva2", "d3d11va"):
+                    try:
+                        from av.codec.hwaccel import HWAccel
+                        ctx = av.CodecContext.create("h264", "r", hwaccel=HWAccel(device_type=hw_, allow_software_fallback=True))
+                        stm["hw"] = hw_
+                        break
+                    except Exception:
+                        ctx = None
+            if ctx is None:
+                ctx = av.CodecContext.create("h264", "r")
+                ctx.thread_type = "SLICE"                  # 장 단위 여러 일꾼은 몇 장씩 늦게 나와서 안 씀
             try:
                 ctx.flags |= int(av.codec.context.Flags.low_delay)
             except Exception:
@@ -9749,7 +9793,7 @@ def run_view(cfg):
                     stm["info"] = inf
                     if shown:
                         vid["info"] = stm["info"]
-                    log("TCP 화면 받음", stm["info"], "" if shown else "(미리 받기)")
+                    log("TCP 화면 받음", stm["info"], "풀기 " + (stm.get("hw") or "CPU"), "" if shown else "(미리 받기)")
                     continue
                 if typ != T_VID:
                     continue
@@ -9782,7 +9826,7 @@ def run_view(cfg):
                         if w8["nmin"] > 8:
                             w8["nmin"] = 0.0
                         abr_eval(stm, w8, iq)
-                        w8.update(t=now, nmin=9.0, nmax=0.0, lmin=9.0, lmax=0.0, key=False)
+                        w8.update(t=now, nmin=9.0, nmax=0.0, lmin=9.0, lmax=0.0, key=False, dsum=0.0, dn=0)
                 if shown:                                  # 멈춤 재기는 보는 중일 때만 — 앞 장과의 간격이 가장 길었던 것 · 0.2초 넘은 횟수
                     if sm["lt"]:
                         gp = now - sm["lt"]
@@ -9806,6 +9850,10 @@ def run_view(cfg):
                 frames = ctx.decode(av.Packet(body))
                 if sm is not None:
                     sm["dec"] = time.perf_counter() - t_dec
+                    w8_ = stm.get("w8")
+                    if w8_ is not None:
+                        w8_["dsum"] = w8_.get("dsum", 0.0) + sm["dec"]
+                        w8_["dn"] = w8_.get("dn", 0) + 1
                 if not frames:
                     continue
                 stm["last"] = frames[-1]

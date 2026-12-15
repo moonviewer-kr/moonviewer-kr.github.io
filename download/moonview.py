@@ -75,12 +75,13 @@ FILE_CHUNK = 512 * 1024
 T_VID = 16                  # TCP 화면 (리모트티 방식): 중계 → 수신 "보내기 시작"(JSON) / 수신 → 중계 → 바둑판 H.264 한 장씩
 T_RENAME = 18                # 바둑판 → 중계: PC 번호·이름 바꾸기 {"set":[{id,no,name}], "reset":[id]} — 중계가 기억한다 (12-14)
 T_VINFO = 17                # 수신 → 바둑판: TCP 화면 압축기 이름·크기 (JSON)
+T_CLIP = 19                 # 수신 → 중계 → 그 PC 를 크게 보는 바둑판: 그 PC 에서 복사한 글 (반대로는 T_INPUT {"t":"clip"}) — PC 사이 복사·붙여넣기 (12-15)
 VID_MIN = "20261210.59"     # 이 버전부터 수신 PC 가 TCP 화면을 보낼 수 있다
 FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받을 수 있다
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.169"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.170"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -447,6 +448,12 @@ class Hub:
                         v = next((x for x in self.viewers if id(x) == hdr.get("v")), None)
                     if v:
                         v.offer(("_f", hdr.get("rid")), T_FILE, body)
+                    continue
+                if typ == T_CLIP:                          # 그 PC 에서 복사한 글 → 그 PC 를 크게 보는 바둑판 (없으면 모든 바둑판)
+                    with self.lock:
+                        vs = [v for v in self.viewers if v.focus == aid] or list(self.viewers)
+                    for v in vs:
+                        v.offer("_clip", T_CLIP, body)
                     continue
                 if typ == T_CUR:                           # 마우스 모양 → 그 PC 를 크게 보는 바둑판만
                     p = self.thumb_payload(aid, body)
@@ -2274,10 +2281,14 @@ def do_input(ev):
     if ev.get("t") == "leave":
         threading.Thread(target=agent_leave, daemon=True).start()
         return
+    t = ev.get("t")
+    if t == "clip":                                        # 바둑판 PC 의 클립보드 → 이 PC (붙여넣기 전에)
+        agent_clip_in(ev)
+        return
+    CLIP["inp"] = time.time()
     input_desk()
     import ctypes
     u = ctypes.windll.user32
-    t = ev.get("t")
     if "x" in ev:
         x = int(min(1.0, max(0.0, float(ev["x"]))) * 65535)
         y = int(min(1.0, max(0.0, float(ev["y"]))) * 65535)
@@ -2299,6 +2310,115 @@ def do_input(ev):
         if vk:
             flags = (0 if ev.get("d") else 0x0002) | (0x0001 if vk in EXT_VK else 0)
             u.keybd_event(vk, u.MapVirtualKeyW(vk, 0) & 0xFF, flags, 0)
+
+
+CLIP = {"inp": 0.0, "last": None}                         # 마지막으로 조작받은 때 · 마지막으로 주고받은 복사 글
+CLIP_MAX = 500_000                                         # 이보다 긴 글은 안 넘긴다 (한 번에 보내는 크기 한도 안)
+
+
+def clip_get():
+    """윈도우 클립보드의 글 (없거나 못 열면 None)."""
+    import ctypes
+    from ctypes import wintypes
+    u, k = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    u.GetClipboardData.restype = ctypes.c_void_p
+    u.GetClipboardData.argtypes = [wintypes.UINT]
+    k.GlobalLock.restype = ctypes.c_void_p
+    k.GlobalLock.argtypes = [ctypes.c_void_p]
+    k.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    if not u.IsClipboardFormatAvailable(13):               # CF_UNICODETEXT
+        return None
+    for _ in range(10):
+        if u.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        return None
+    try:
+        h = u.GetClipboardData(13)
+        p = k.GlobalLock(h) if h else None
+        if not p:
+            return None
+        try:
+            return ctypes.wstring_at(p)
+        finally:
+            k.GlobalUnlock(h)
+    finally:
+        u.CloseClipboard()
+
+
+def clip_set(text):
+    """윈도우 클립보드에 글을 넣는다."""
+    import ctypes
+    from ctypes import wintypes
+    u, k = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    u.SetClipboardData.restype = ctypes.c_void_p
+    u.SetClipboardData.argtypes = [wintypes.UINT, ctypes.c_void_p]
+    k.GlobalAlloc.restype = ctypes.c_void_p
+    k.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    k.GlobalLock.restype = ctypes.c_void_p
+    k.GlobalLock.argtypes = [ctypes.c_void_p]
+    k.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    k.GlobalFree.argtypes = [ctypes.c_void_p]
+    data = text.encode("utf-16-le") + b"\0\0"
+    for _ in range(10):
+        if u.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        return False
+    try:
+        u.EmptyClipboard()
+        h = k.GlobalAlloc(0x0002, len(data))               # GMEM_MOVEABLE
+        p = k.GlobalLock(h) if h else None
+        if not p:
+            return False
+        ctypes.memmove(p, data, len(data))
+        k.GlobalUnlock(h)
+        if not u.SetClipboardData(13, h):
+            k.GlobalFree(h)
+            return False
+        return True
+    finally:
+        u.CloseClipboard()
+
+
+def agent_clip_in(ev):
+    """바둑판에서 온 글을 이 PC 클립보드에 — 그다음 오는 Ctrl+V·우클릭 붙여넣기가 그 글을 붙인다."""
+    s_ = str(ev.get("s") or "")
+    if IS_SYS[0] or not s_:
+        return
+    CLIP["last"] = s_                                      # 아래 지켜보기가 이걸 다시 바둑판으로 돌려보내지 않게
+    try:
+        if clip_get() != s_ and not clip_set(s_):
+            log("복사한 글 넣기 실패")
+    except Exception as e:
+        log("복사한 글 넣기 오류", repr(e)[:120])
+
+
+def agent_clip_watch(ss, focus):
+    """1:1 로 조작받는 동안만 — 이 PC 에서 복사(Ctrl+C·우클릭 복사)하면 그 글을 바둑판으로 보낸다.
+    바둑판이 자기 클립보드에 넣고, F7·F8 로 넘긴 옆 PC 에 다시 넣어 줘서 거기서 바로 붙여넣는다 (12-15 사용자)."""
+    import ctypes
+    seqf = ctypes.windll.user32.GetClipboardSequenceNumber
+    seen = seqf()
+    while focus["alive"]:
+        time.sleep(0.2)
+        try:
+            n = seqf()
+            if n == seen:
+                continue
+            seen = n
+            if IS_SYS[0] or time.time() - CLIP["inp"] > 15:   # 조작 안 받는 중에 바뀐 건 안 보낸다
+                continue
+            txt = clip_get()
+            if txt and txt != CLIP["last"] and len(txt) <= CLIP_MAX:
+                CLIP["last"] = txt
+                ss(T_CLIP, txt.encode("utf-8"))
+        except OSError:
+            return
+        except Exception:
+            pass
 
 
 def _pyx_load():
@@ -4265,7 +4385,8 @@ def run_agent(cfg):
             def ss(t, p=b""):
                 with slk:
                     send_msg(s, t, p)
-            shots = {"cv": threading.Condition(), "img": None, "t": 0.0}
+            threading.Thread(target=agent_clip_watch, args=(ss, focus), daemon=True).start()
+            shots ={"cv": threading.Condition(), "img": None, "t": 0.0}
             threading.Thread(target=agent_grabber, args=(focus, shots), daemon=True).start()
             import ctypes
             last, last_t, next_thumb, last_big, big_was, used_t = None, 0.0, 0.0, None, 0, 0.0
@@ -5628,6 +5749,10 @@ def run_view(cfg):
                         q = st["fwait"].get(hdr.get("rid"))
                         if q:
                             q.put((hdr, data))
+                    elif typ == T_CLIP:                    # 크게 보던 PC 에서 복사한 글 → 내 클립보드 (옆 PC 로 넘기면 거기에도 넣어 줌)
+                        txt = body.decode("utf-8", "replace")
+                        if not clip_set(txt):
+                            log("복사한 글 받았는데 클립보드에 못 넣음", len(txt))
                     elif typ == T_CUR:
                         (n,) = struct.unpack(">H", body[:2])
                         with lock:
@@ -9583,6 +9708,32 @@ def run_view(cfg):
         big["keys"].clear()
         big["btns"].clear()
 
+    clipst = {"aid": None, "seq": -1, "lk": threading.Lock()}
+
+    def clip_sync():
+        """내 클립보드 → 지금 1:1 로 조작하는 PC. 클립보드가 바뀌거나 F7·F8 로 다른 PC 로 넘기면 넣어 준다
+        — 한 PC 에서 복사하고 옆 PC 로 넘겨 바로 붙여넣게 (12-15 사용자: Ctrl+C·Ctrl+V 가 PC 사이에 안 됨)."""
+        if not (big["win"] and big.get("ctl") and big.get("aid") and st["sock"]):
+            return
+        import ctypes
+        seq = ctypes.windll.user32.GetClipboardSequenceNumber()
+        with clipst["lk"]:
+            if (big["aid"], seq) == (clipst["aid"], clipst["seq"]):
+                return
+            clipst["aid"], clipst["seq"] = big["aid"], seq
+            txt = clip_get()
+            if txt and len(txt) <= CLIP_MAX:
+                send_input(t="clip", s=txt)
+
+    def clip_loop():
+        while True:
+            time.sleep(0.25)
+            try:
+                clip_sync()
+            except Exception:
+                pass
+    threading.Thread(target=clip_loop, daemon=True).start()
+
     def big_unlayer(win):
         """다 보였으면 '투명 처리 창'(LAYERED) 표시를 뗀다 — Tk 는 -alpha 1.0 이어도 남겨 두어
         그릴 때마다 한 번 더 복사·맨 위 띠와 겹침 순서가 흔들렸다 (12-13 사장님 큰 창 0x80000 확인)."""
@@ -9913,6 +10064,8 @@ def run_view(cfg):
                     root.after(0, lambda: hot(acts, "big", True))
                     return "break"
             vk = e.keycode & 0xFF
+            if down and ((vk == 0x56 and cur_mods() & 1) or (vk == 0x2D and cur_mods() & 2)):   # Ctrl+V·Shift+Insert — 붙이기 전에 내 클립보드부터
+                clip_sync()
             if vk:
                 (big["keys"].add if down else big["keys"].discard)(vk)
                 send_input(t="k", v=vk, d=1 if down else 0)

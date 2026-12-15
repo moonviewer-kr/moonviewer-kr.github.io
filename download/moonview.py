@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.170"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.171"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -5116,12 +5116,12 @@ def acct_make_installer(cfg, tok, base=None):
     return out, ""
 
 
-def acct_login_flow(cfg, kind, uid, pw, join=True, board=None, say=lambda t: None):
+def acct_login_flow(cfg, kind, uid, pw, join=True, board=None, say=lambda t: None, email=""):
     """가입/로그인 → 이 PC 를 계정 망에 붙이고 → 로그인 저장 → (board=(번호 0=자동, 이름) 이면) 바둑판 자리 잡기,
     계정에 서버 PC 가 없으면 이 PC 가 서버 PC. → (성공?, 안내 글)"""
     srv = cfg.get("acct_srv") or ACCT_SRV
     say("확인 중…")
-    c, r = acct_call(kind, {"id": uid, "pw": pw}, srv=srv)
+    c, r = acct_call(kind, dict({"id": uid, "pw": pw}, **({"email": email} if kind == "signup" and email else {})), srv=srv)
     if c != 200:
         return False, r.get("err") or "실패"
     tok = r["token"]
@@ -5307,6 +5307,7 @@ def run_login(cfg, mode="manager"):
     e_id = field("id", "아이디")
     e_pw = field("pw", "비밀번호", "●")
     e_pw2 = field("pw2", "비밀번호 확인", "●")
+    e_em = field("em", "메일")                              # 가입 때만 — 로그인엔 안 쓰고 문제가 생겼을 때 연락용 (12-15 사용자)
     e_nm = field("nm", "이름")
     e_no = field("no", "번호", width=6)
     hint_no = tk.Label(left, text="비우면 빈 번호로", font=("맑은 고딕", 9), fg=DIM, bg=BG, anchor="w")
@@ -5349,7 +5350,7 @@ def run_login(cfg, mode="manager"):
 
     def lay():
         """지금 고른 것(로그인/회원가입, 보기만)에 맞춰 칸을 다시 늘어놓는다."""
-        keys = ["id", "pw"] + (["pw2"] if st["mode"] == "signup" else [])
+        keys = ["id", "pw"] + (["pw2", "em"] if st["mode"] == "signup" else [])
         if is_cli or (mode == "manager" and v_board["on"]):
             keys += ["nm", "no"]
         for k, (lb, box) in rows.items():
@@ -5378,13 +5379,14 @@ def run_login(cfg, mode="manager"):
         if st["busy"] or st["done"]:
             return
         st["mode"] = m
-        msg.config(text="")
+        msg.config(text="아이디는 영어 소문자·숫자 4~20자로 새로 만드세요. 메일은 문제가 생겼을 때 연락용이고 로그인엔 쓰지 않습니다."
+                   if m == "signup" else "", fg=SUB)
         lay()
         (e_id if not e_id.get() else e_pw).focus_set()
 
     def busy(on):
         st["busy"] = on
-        for e in (e_id, e_pw, e_pw2, e_no, e_nm):
+        for e in (e_id, e_pw, e_pw2, e_em, e_no, e_nm):
             e.config(state="disabled" if on else "normal")
         btn.config(bg="#3b4f9e" if on else ACC, cursor="watch" if on else "hand2")
         lay()
@@ -5416,6 +5418,11 @@ def run_login(cfg, mode="manager"):
         if kind == "signup" and pw != pw2:
             msg.config(text="비밀번호 확인이 다릅니다", fg=ERR)
             return
+        import re
+        email = e_em.get().strip() if kind == "signup" else ""
+        if kind == "signup" and not re.match(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$", email):
+            msg.config(text="메일 주소를 넣으세요 — 문제가 생겼을 때 연락용이고, 로그인은 아이디로 합니다", fg=ERR)
+            return
         board = "keep"
         if mode != "main":
             board = None
@@ -5443,7 +5450,7 @@ def run_login(cfg, mode="manager"):
 
         def th():
             try:
-                ok, why = acct_login_flow(cfg, kind, uid, pw, join=setup, board=board, say=lambda t: q.put(("say", t)))
+                ok, why = acct_login_flow(cfg, kind, uid, pw, join=setup, board=board, say=lambda t: q.put(("say", t)), email=email)
                 if ok:
                     it = {"acct_auto": auto}
                     if setup:                              # 이 PC 가 무엇인지 (Manager 를 Client 로 낮추지는 않는다)

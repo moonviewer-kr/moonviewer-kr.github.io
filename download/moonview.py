@@ -80,7 +80,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.167"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.168"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -4366,6 +4366,8 @@ HOTKEYS = [("open", "1:1 제어창 열기 (고른 PC)", [0xC0, 0, "`"]),
            ("zoom", "1:1 제어창 클라 하나만 ↔ 전체 (일반 창)", None),
            ("mouse", "1:1 제어창 마우스 꺼내기 / 넣기 (Moonlight)", None),
            ("minimize", "1:1 제어창 작업표시줄로 내리기", None),
+           ("board", "바둑판 복귀 (내려 둔 바둑판 다시 띄우기)", [0xC0, 0, "`"]),
+           ("reopen", "1:1 화면 복구 (마지막에 보던 1:1 다시 열기)", [0xC0, 2, "Shift+`"]),
            ("file", "싱글 파일 전송 (이 PC ↔ 그 PC 파일 주고받기)", [0x53, 1, "Ctrl+S"])]
 OLD_KEYS = {"quit": "close", "window": "max", "minimize": "minimize", "mouse": "mouse", "zoom": "zoom"}
 MOD_KEYS = {0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xE5, 0x15, 0x19}
@@ -4440,6 +4442,8 @@ class MoonKeys:
         self.hk, self.off, self.held, self.q = {}, False, set(), collections.deque()
         self.board, self.bq = 0, collections.deque()      # 바둑판 창 · 바둑판 위에서 누른 '열기' 키 (` = 바둑판 최소화)
         self.close_t, self.up_cb = 0.0, None              # 키로 1:1 창을 닫은 시각 (` 두 번 = 닫고 바둑판 내리기) · 키를 뗄 때 알릴 곳
+        self.hidden, self.rq = False, collections.deque()  # 키로 바둑판을 내렸는지 · 다시 띄우기 키 (` 세 번째 = 바둑판 다시, 12-15)
+        self.big_open = False                              # 1:1 일반 창이 열려 있는지 (바둑판 일꾼이 알려 줌)
         self.set(hk, off)
 
     def set(self, hk, off=False):
@@ -4570,7 +4574,29 @@ class MoonKeys:
             self.held.add(vk)
             self.bq.append(1)
             return True
+        if acts and "board" in acts and self.board_iconic():   # [바둑판 복귀] 내려 둔 바둑판 — 다른 프로그램을 보는 중이어도 다시 띄운다
+            self.held.add(vk)
+            self.rq.append("board")
+            return True
+        if acts and "reopen" in acts and not self.big_open and (self.board_iconic() or self.board_front()):   # [1:1 화면 복구] 1:1 이 닫혀 있고 바둑판이 앞이거나 내려 둔 때만 (다른 프로그램에서 치는 ~ 는 그대로)
+            self.held.add(vk)
+            self.rq.append("reopen")
+            return True
         return False
+
+    def board_front(self):
+        import ctypes
+        try:
+            return bool(self.board) and ctypes.windll.user32.GetForegroundWindow() == self.board
+        except Exception:
+            return False
+
+    def board_iconic(self):
+        import ctypes
+        try:
+            return bool(self.board) and bool(ctypes.windll.user32.IsIconic(ctypes.c_void_p(self.board)))
+        except Exception:
+            return False
 
     def just_closed(self):
         """방금(1.5초 안) 키로 1:1 창을 닫았고 바둑판이 떠 있음 — ` 두 번이면 마우스가 다른 모니터에 있어도 바둑판까지 내린다
@@ -4624,7 +4650,7 @@ class MoonKeys:
             try:
                 if code == 0 and self.hk:
                     kb = ctypes.cast(lp, ctypes.POINTER(KB)).contents
-                    if not kb.flags & 0x10:                # 내가 보낸 키(injected)는 그대로 통과
+                    if not kb.flags & 0x10 or kb.extra == 0x4D56:   # 내가 보낸 키(injected)는 그대로 통과 (0x4D56 표시는 단축키 시험용)
                         if self.on_key(kb.vk, wp in (0x100, 0x104), self.moonlight_in_front):
                             return 1
             except Exception:
@@ -5876,8 +5902,8 @@ def run_view(cfg):
             if vk != 0x1B:
                 mods = cur_mods()
                 work[a]["k"] = [vk, mods, hk_name(vk, mods)]
-                for b in work:                             # 같은 키가 다른 동작에 있으면 그쪽은 지운다 (열기·닫기는 같아도 됨)
-                    if b != a and work[b]["k"] and work[b]["k"][:2] == [vk, mods] and {a, b} != {"open", "close"}:
+                for b in work:                             # 같은 키가 다른 동작에 있으면 그쪽은 지운다 (열기·닫기·바둑판 복귀는 같아도 됨 — ` 하나로 닫기→내리기→복귀)
+                    if b != a and work[b]["k"] and work[b]["k"][:2] == [vk, mods] and not {a, b} <= {"open", "close", "board"}:
                         work[b]["k"] = None
             fill()
             return "break"
@@ -6893,6 +6919,7 @@ def run_view(cfg):
                     rx, ry = root.winfo_rootx(), root.winfo_rooty()
                     if rx <= x < rx + root.winfo_width() and ry - 40 <= y < ry + root.winfo_height():
                         root.iconify()
+                        mk.hidden = True
                         return
                 except Exception:
                     pass
@@ -9578,7 +9605,8 @@ def run_view(cfg):
                 if zoomed:
                     w.state("normal")
                 cfg["big_geo"] = [w.geometry(), zoomed]
-                save_cfg_items({"big_geo": cfg["big_geo"]})
+                cfg["last_aid"] = big.get("aid") or cfg.get("last_aid")   # [1:1 화면 복구] 가 다시 열 PC (바둑판을 다시 켜도 기억)
+                save_cfg_items({"big_geo": cfg["big_geo"], "last_aid": cfg["last_aid"]})
             except Exception:
                 pass
             try:                                           # 없애지 않고 숨겨 둔다 — 다음에 다른 PC 를 열 때 이 창을 다시 써서 F7·F8 처럼 바로 (12-13 사용자 요청)
@@ -10204,6 +10232,22 @@ def run_view(cfg):
         if mk.bq:                                          # 바둑판 위에서 ` — 바둑판 최소화
             mk.bq.clear()
             root.iconify()
+            mk.hidden = True
+        mk.big_open = bool(big["win"])
+        while mk.rq:                                       # [바둑판 복귀]·[1:1 화면 복구] (12-15 사용자 '` 세 번째 누르면 다시 켜져야')
+            what = mk.rq.popleft()
+            mk.hidden = False
+            if root.state() == "iconic":
+                root.deiconify()
+                root.after(50, lambda: (MoonKeys.force_front(int(root.wm_frame(), 16)), root.focus_force()))
+            tgt = sel[0] or cfg.get("last_aid")
+            if what == "reopen" and not big["win"] and tgt:
+                log("단축키 1:1 화면 복구", tgt)
+                root.after(120, lambda a=tgt: zoom(a))
+            else:
+                log("단축키 바둑판 복귀")
+        if mk.hidden and root.state() != "iconic":         # 작업 표시줄로 직접 다시 띄움
+            mk.hidden = False
         if not mk.board:
             try:
                 mk.board = int(root.wm_frame(), 16)

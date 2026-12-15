@@ -80,7 +80,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.164"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.166"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -6951,6 +6951,86 @@ def run_view(cfg):
                 pass
         return ImageFont.load_default()
 
+    def tb_num_font(sz):
+        from PIL import ImageFont
+        for f in ("seguibl.ttf", "segoeuib.ttf", "malgunbd.ttf", "arialbd.ttf"):   # 숫자는 아주 굵은 글꼴
+            try:
+                return ImageFont.truetype(f, sz)
+            except Exception:
+                pass
+        return tb_font(sz)
+
+    def name_osd(target, no, nm, cl, cr_, top):
+        """1:1 을 열거나 다른 PC 로 넘기면 창 왼쪽 위에 'N번 이름'을 3초 띄웠다가 흐려지며 사라진다 (12-15 사용자 요청, 리모트티처럼).
+        떠 있는 동안 1:1 창을 줄이거나 키우면 글씨 크기·자리도 따라간다 (osd_follow)."""
+        import ctypes
+        if not nm:
+            return
+        if not tb.get("osd"):
+            w = tb_window()
+            h = w._tb_hwnd
+            u_ = ctypes.windll.user32
+            u_.SetWindowLongW(h, -20, u_.GetWindowLongW(h, -20) | 0x20)   # 마우스는 그대로 아래 1:1 창으로 (TRANSPARENT)
+            tb["osd"] = w
+        tok = tb["osd_tok"] = tb.get("osd_tok", 0) + 1
+        tb["osd_st"] = {"tok": tok, "text": ("%d번  %s" % (no, nm)) if no else nm, "alpha": 255, "geo": None}
+        osd_follow(target, cl, cr_, top, force=True)
+        try:
+            u_ = ctypes.windll.user32
+            u_.GetWindow.restype = ctypes.c_void_p
+            w = tb["osd"]
+            after = -1 if u_.GetWindowLongW(ctypes.c_void_p(target), -20) & 0x8 else (u_.GetWindow(ctypes.c_void_p(target), 3) or -2)
+            if after == w._tb_hwnd:
+                after = None
+            if after:
+                u_.SetWindowPos(ctypes.c_void_p(w._tb_hwnd), ctypes.c_void_p(after), 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x200)
+        except Exception:
+            pass
+
+        def fade(n=0):
+            st_ = tb.get("osd_st")
+            if not st_ or st_["tok"] != tok:
+                return
+            if n >= 8:
+                tb["osd_st"] = None
+                tb_off(tb["osd"])
+                return
+            st_["alpha"] = int(255 * (1 - n / 8))
+            g_ = st_["geo"]
+            if g_:
+                tb_layer(tb["osd"], st_["im"], g_[0], g_[1], st_["alpha"])
+            root.after(40, lambda: fade(n + 1))
+        root.after(3000, fade)                             # 3초 (12-15 사용자, 처음엔 5초)
+
+    def osd_follow(target, cl, cr_, top, force=False):
+        """이름 글씨를 지금 1:1 창 크기·자리에 맞춰 다시 그린다 (바뀌었을 때만)."""
+        from PIL import Image, ImageDraw
+        st_ = tb.get("osd_st")
+        if not st_ or not tb.get("osd"):
+            return
+        cw = max(300, cr_ - cl)
+        key = (cl, cr_, top, int(tb.get("size", (0, 40))[1]))
+        if not force and st_.get("key") == key:
+            return
+        st_["key"] = key
+        sz = max(14, int(cw * 0.01365))                    # 창 너비에 비례 (12-15 사용자 '1/2 로' 다음 '30% 더 키워')
+        f = tb_font(sz)
+        text = st_["text"]
+        tw = ImageDraw.Draw(Image.new("L", (1, 1))).textlength(text, font=f)
+        pad = int(sz * 0.35)
+        im = Image.new("RGBA", (int(tw) + pad * 2, int(sz * 1.45)), (0, 0, 0, 215))
+        ImageDraw.Draw(im).text((pad, im.size[1] / 2), text, font=f, fill=(255, 255, 255, 255), anchor="lm")
+        x = cl + int(cw * 0.03)
+        y = top + (key[3] + 4) // 2                        # 맨 위와 띠 아래의 중간 (12-15 사용자 '살짝 밑으로, 중간 정도')
+        st_["im"], st_["geo"] = im, (x, y)
+        tb_layer(tb["osd"], im, x, y, st_["alpha"])
+
+    def name_osd_off():
+        if tb.get("osd"):
+            tb["osd_tok"] = tb.get("osd_tok", 0) + 1
+            tb_off(tb["osd"])
+        tb["osd_st"] = None
+
     def tb_yoff():
         """띠 그림 위쪽의 투명한 그림자 여백(M=12) — 그만큼 위로 올려 띠가 창 맨 위에 딱 붙게 (12-13 사용자 '여백 남기지 말고')."""
         return int(12 * tb_scale() * float(cfg.get("tb_size", 0.62)))
@@ -7020,12 +7100,12 @@ def run_view(cfg):
         d, SS = tb_scale() * float(cfg.get("tb_size", 0.62)), 3   # 리모트티처럼 작게 (1 = 예전 크기)
         k = d * SS
         M, PAD, BS, GAP, SEP = 12, 6, 34, 3, 13             # 그림자 여백 · 안쪽 여백 · 단추 · 사이 · 칸막이
-        fnt_no, fnt = tb_font(int(11 * k)), tb_font(int(12 * k))
+        fnt_no, fnt = tb_num_font(int(20 * k)), tb_font(int(12 * k))   # 번호는 크고 굵게 (12-15 사용자 '숫자가 너무 작다', 예전 11)
         meas = ImageDraw.Draw(Image.new("L", (1, 1)))
         label = ""                                         # 이름 글씨는 안 쓴다 — 띠 크기가 PC 마다 같아야 단추 자리가 안 바뀐다
         tw = 0
         badge = ("%d" % no) if no else ""
-        bw = max(22, meas.textlength(max(badge, "88", key=len), font=fnt_no) / k + 12) if badge else 0
+        bw = max(34, meas.textlength(max(badge, "88", key=len), font=fnt_no) / k + 14) if badge else 0
         name_w = 0 if mini else (bw + 7 if bw else 0) + tw + 14
         btn_w = sum(SEP if b is None else BS + GAP for b in btns) - GAP
         W, H = M * 2 + PAD + (2 if mini else 8) + name_w + btn_w + PAD + (2 if mini else 4), M * 2 + PAD * 2 + BS
@@ -7056,16 +7136,17 @@ def run_view(cfg):
         cx = M + PAD + (2 if mini else 8)
         cy = H / 2
         if badge:
-            bx0, by0, bx1, by1 = cx * k, (cy - 11) * k, (cx + bw) * k, (cy + 11) * k
+            bx0, by0, bx1, by1 = cx * k, (cy - 15) * k, (cx + bw) * k, (cy + 15) * k
             bg = Image.new("RGBA", im.size)
             bgd = ImageDraw.Draw(bg)
             for xx in range(int(bx0), int(bx1) + 1):
                 t = (xx - bx0) / max(1, bx1 - bx0)
                 bgd.line([(xx, by0), (xx, by1)], fill=(int(124 - 65 * t), int(92 + 38 * t), int(250 - 4 * t), 255))
             bm = Image.new("L", im.size, 0)
-            ImageDraw.Draw(bm).rounded_rectangle([bx0, by0, bx1, by1], radius=11 * k, fill=255)
+            ImageDraw.Draw(bm).rounded_rectangle([bx0, by0, bx1, by1], radius=15 * k, fill=255)
             im.paste(bg, (0, 0), bm)
-            dr.text(((bx0 + bx1) / 2, (by0 + by1) / 2), badge, font=fnt_no, fill=(255, 255, 255, 255), anchor="mm")
+            dr.text(((bx0 + bx1) / 2, (by0 + by1) / 2), badge, font=fnt_no, fill=(255, 255, 255, 255), anchor="mm",
+                    stroke_width=max(1, int(0.6 * k)), stroke_fill=(40, 20, 90, 255))   # 테두리로 숫자만 또렷하게
             cx += bw + 7
         if label:
             dr.text((cx * k, cy * k), label, font=fnt, fill=(241, 245, 249, 255), anchor="lm")
@@ -7340,6 +7421,7 @@ def run_view(cfg):
             tb_off(tb["win"])
             tb_off(tb["tip"])
             tb["shown"], tb["tipkey"], tb["hover"], tb["down"] = None, None, None, None
+            name_osd_off()
         tb["ctx"] = None
 
     def tb_fade(n=0):
@@ -7444,6 +7526,11 @@ def run_view(cfg):
         if u.GetClientRect(target, ctypes.byref(cc)) and u.ClientToScreen(target, ctypes.byref(pt)) and cc.right > 0:
             cl, cr_, ctop = pt.x, pt.x + cc.right, pt.y
         top = max(ctop, mtop)                              # 위가 모니터 밖이면 모니터 꼭대기
+        if tb.get("osd_st"):                               # 이름 글씨가 떠 있는 동안 창을 줄이거나 키우면 따라간다
+            try:
+                osd_follow(target, cl, cr_, top)
+            except Exception:
+                pass
         base = ((cl + cr_) // 2, top)                      # 창 안 위 가운데
         tb["base"] = base
         rel = tb["rel"] or (0, 0)
@@ -7465,6 +7552,11 @@ def run_view(cfg):
             else:
                 tb_draw()
                 tb_tip(None)
+            if first or changed:                           # 열거나 넘긴 순간 — 이름을 5초 크게
+                try:
+                    name_osd(target, no, nm, cl, cr_, top)
+                except Exception as e:
+                    log("이름 띄우기 실패", repr(e)[:120])
 
     root.bind("<KeyPress>", lambda e: board_key(e, True))
     root.bind("<KeyRelease>", lambda e: board_key(e, False))
@@ -9647,7 +9739,28 @@ def run_view(cfg):
                 x, y = min(1.0, max(0.0, x)), min(1.0, max(0.0, y))
             return round(x, 5), round(y, 5)
 
+        def btn_sync(poll=False):
+            """보낸 '누름'의 '뗌'이 빠졌는지 — 손의 실제 단추가 떼어져 있으면 그 PC 에도 뗌을 보낸다.
+            1:1 이 열리는 순간 그리기 창이 뜨면서 뗌이 이 창으로 안 와, 그 PC 에서 단추가 20초 눌린 채
+            마우스만 움직여도 게임 창이 끌려 다녔다 (12-15 07:38 기록: 누름 → 20초 뒤 뗌)."""
+            if not big["btns"] or big["win"] is not win:
+                return
+            try:
+                u_ = ctypes.windll.user32
+                sw = bool(u_.GetSystemMetrics(23))         # 왼손잡이 설정(단추 바꿈) — GetAsyncKeyState 는 실제 단추 기준
+                for b in list(big["btns"]):
+                    vk = {1: 0x02 if sw else 0x01, 2: 0x04, 3: 0x01 if sw else 0x02}.get(b)
+                    if vk and not (u_.GetAsyncKeyState(vk) & 0x8000):
+                        big["btns"].discard(b)
+                        log("조작 뗌 놓침 — 손은 뗐는데 그 PC 는 눌린 채라 뗌 보냄", b, big.get("name", ""))
+                        send_input(t="u", b=b)
+            except Exception:
+                pass
+            if poll and big["btns"]:
+                root.after(100, lambda: btn_sync(True))
+
         def on_move(e):
+            btn_sync()
             now = time.time()
             if now - big["mv"] < 0.008:                    # 1초에 125번까지 (30번이면 마우스가 뚝뚝 끊겨 따라왔다)
                 return
@@ -9662,6 +9775,7 @@ def run_view(cfg):
             if p and e.num in BTN:
                 big["btns"].add(e.num)
                 send_input(t="d", b=e.num, x=p[0], y=p[1])
+                root.after(150, lambda: btn_sync(True))   # 움직이지 않아도 뗌 놓침을 0.1초마다 확인
 
         def on_up(e):
             if e.num in big["btns"]:

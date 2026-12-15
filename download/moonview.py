@@ -80,7 +80,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.166"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.167"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -331,7 +331,23 @@ class Hub:
                 if self.ren.pop(aid, None) is not None and aid in self.agents:
                     self.apply_ren(aid, self.agents[aid])
                     log("번호·이름 원래대로", aid)
+            drops = []
+            for aid in f.get("drop") or []:                # [바둑판에서 빼기] — 그 PC 에 '화면 보내기 끄기'를 보내고 목록에서 지운다
+                aid = str(aid)
+                a = self.agents.pop(aid, None)
+                self.stats.pop(aid, None)
+                self.ren.pop(aid, None)
+                if a:
+                    drops.append((aid, a.get("name"), a.get("sock"), a["wlock"]))
             ren = dict(self.ren)
+        for aid, nm, sock, wl in drops:
+            log("바둑판에서 뺌", aid, nm, "끄기 보냄" if sock else "끊겨 있음 — 목록에서만")
+            if sock:
+                try:
+                    with wl:
+                        send_msg(sock, T_INPUT, json.dumps({"t": "leave"}).encode("utf-8"))
+                except Exception:
+                    pass
         save_cfg_items({"rename": ren})
         self.push_list()
 
@@ -2213,8 +2229,28 @@ EXT_VK = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C
 BTN = {1: (0x0002, 0x0004), 2: (0x0020, 0x0040), 3: (0x0008, 0x0010)}   # 왼쪽·가운데·오른쪽 (누름, 뗌)
 
 
+def agent_leave():
+    """바둑판에서 빼기 — 이 PC 의 화면 보내기를 끄고, 다시 켜지지 않게 한다 (지킴이·2분 작업이 켜도 바로 끝난다)."""
+    import subprocess, winreg
+    save_cfg_items({"agent_off": True, "acct_board": False})
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, "MoonViewAgent")
+    except OSError:
+        pass
+    try:
+        subprocess.run(["schtasks", "/Delete", "/TN", "MoonViewAgent", "/F"], capture_output=True, creationflags=0x08000000, timeout=20)
+    except Exception:
+        pass
+    log("바둑판에서 빠짐 — 화면 보내기를 끄고 자동 시작을 지움")
+    os._exit(0)
+
+
 def do_input(ev):
     """보는 쪽이 큰 창에서 한 조작을 이 PC 에서 그대로 한다. x·y 는 화면 비율(0~1) — 주 모니터 기준."""
+    if ev.get("t") == "leave":
+        threading.Thread(target=agent_leave, daemon=True).start()
+        return
     input_desk()
     import ctypes
     u = ctypes.windll.user32
@@ -4124,6 +4160,8 @@ def agent_logon_task():
 
 def run_agent(cfg):
     from PIL import ImageGrab
+    if cfg.get("agent_off"):                               # 바둑판에서 뺀 PC (조종만 하는 PC) — 화면 보내기를 켜지 않는다
+        return
     if not agent_one():                                    # 2분마다 깨우는 로그온 작업 — 살아 있으면 조용히 끝
         return
     if is_system():
@@ -4928,6 +4966,8 @@ def acct_login_flow(cfg, kind, uid, pw, join=True, board=None, say=lambda t: Non
     items = {"acct_srv": srv, "acct_id": r["id"], "acct_tok": base64.b64encode(dpapi(tok.encode("utf-8"), True)).decode("ascii")}
     if board != "keep":
         items["acct_board"] = bool(board)
+        if board:
+            items["agent_off"] = False                     # 바둑판에서 뺐던 PC 를 다시 넣음
     cfg.update(items)
     save_cfg_items(items)
     acct_refresh(cfg)
@@ -5123,7 +5163,8 @@ def run_login(cfg, mode="manager"):
         c_auto.pack(fill="x", pady=(0, px(8)))
     btn = tk.Label(right, text="", font=("맑은 고딕", 13, "bold"), fg="#ffffff", bg=ACC, width=8, cursor="hand2")
     btn.pack(fill="both", expand=True)
-    c_board, v_board = check(root, "이 PC 도 바둑판에 띄우기 (이 PC 에서도 게임을 돌린다면)", cfg.get("acct_board", True) is not False)
+    c_board, v_board = check(root, "이 PC 도 바둑판에 띄우기 (이 PC 에서도 게임을 돌린다면)",
+                             cfg.get("acct_board", mode != "manager") is not False)   # Manager 는 처음엔 끔 — 조종만 하는 PC 가 바둑판에 끼어 데이터만 먹었다 (12-15)
 
     bar = tk.Canvas(root, width=1, height=px(3), bg=BG, highlightthickness=0)
     msg = tk.Label(root, text="", font=("맑은 고딕", 10), fg=ERR, bg=BG, wraplength=px(440), justify="left", anchor="w")
@@ -6546,6 +6587,31 @@ def run_view(cfg):
         except Exception as e:
             messagebox.showerror("업데이트", "보내지 못했습니다: %r" % e, parent=root)
 
+    def drop_pc(aid):
+        """조종만 하는 PC(Manager 회사 PC 등)를 바둑판에서 뺀다 — 그 PC 는 화면 보내기를 끄고 다시 켜지지 않는다
+        (작은 그림·상태를 계속 올려 보내던 데이터가 없어진다, 12-15 사용자 '댓수 하나라도 줄여야 트래픽이 덜 걸린다')."""
+        from tkinter import messagebox
+        with lock:
+            a = next((x for x in st["agents"] if x["id"] == aid), None)
+        if not a:
+            return
+        nm = ("%d번 " % a["no"] if a["no"] else "") + a["name"]
+        if a.get("online") and ver_tuple(a.get("ver", "")) < ver_tuple("20261210.167"):   # 옛 수신은 '끄기'를 몰라 다시 붙는다
+            messagebox.showinfo("바둑판에서 빼기", "'%s' 은(는) 아직 옛 버전(%s)이라 뺄 수 없습니다.\n"
+                                "자동 업데이트로 1.67 이 된 뒤(30분 안) 다시 하세요." % (nm, a.get("ver") or "?"), parent=root)
+            return
+        if not messagebox.askyesno("바둑판에서 빼기", "'%s' 을(를) 바둑판에서 뺄까요?\n\n"
+                                   "그 PC 는 화면 보내기를 끄고 다시 켜지지 않습니다 (조종하는 바둑판은 그대로 씁니다).\n"
+                                   "다시 넣으려면 그 PC 에서 설치를 다시 하며 '이 PC 도 바둑판에 띄우기'를 켜세요." % nm, parent=root):
+            return
+        try:
+            with slock:
+                send_msg(st["sock"], T_RENAME, json.dumps({"drop": [aid]}).encode("utf-8"))
+            log("바둑판에서 빼기", aid, nm)
+            status.configure(text="'%s' 을(를) 바둑판에서 뺐습니다" % nm)
+        except Exception as e:
+            messagebox.showerror("바둑판에서 빼기", "보내지 못했습니다: %r" % e, parent=root)
+
     def rename_dialog(aid):
         """[번호·이름 바꾸기] — 바둑판 칸·메인 리스트에서 오른쪽 클릭 (메인 리스트는 번호·이름 칸 두 번 클릭도).
         이미 쓰는 번호면 두 PC 번호를 맞바꿀지 묻는다. 중계(서버 PC)가 기억하므로 게임 PC 를 다시 깔아도 그대로."""
@@ -6642,6 +6708,7 @@ def run_view(cfg):
         """칸·줄 오른쪽 클릭 메뉴."""
         m = tk.Menu(root, tearoff=0, font=("맑은 고딕", 10))
         m.add_command(label="번호·이름 바꾸기…", command=lambda: rename_dialog(aid))
+        m.add_command(label="바둑판에서 빼기…", command=lambda: drop_pc(aid))
         try:
             m.tk_popup(e.x_root, e.y_root)
         finally:

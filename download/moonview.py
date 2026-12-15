@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.178"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.180"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -625,7 +625,7 @@ class Hub:
             if not res["ver"]:
                 raise ValueError("버전 표시가 없음")
         except Exception as e:
-            res["err"] = "중계 PC 의 moonview.py 가 이상합니다: %r" % e
+            res["err"] = "서버 PC 의 프로그램 파일에 문제가 있어요 (%r)" % e
             code = None
         if code:
             with self.lock:
@@ -652,6 +652,17 @@ class Hub:
         v.offer("_upd", T_UPDATE, json.dumps(res, ensure_ascii=False).encode("utf-8"))
         if res["view"]:                                    # 누른 바둑판도 새 버전으로
             v.offer("_vupd", T_VUPDATE, code)
+        return res
+
+    def update_now(self, v, ids=None):
+        """[모두 업데이트] — 30분 확인을 기다리지 않고 사이트에서 최신을 바로 받아 나눈다 (12-15 사용자).
+        사이트에 더 새것이 없으면 이 PC 에 있는 것을 옛 버전 PC 들에 나눈다."""
+        if not ids:
+            try:
+                self.site_check(v)                         # 새것을 받았으면 나눠 주고 중계를 다시 켠다 (돌아오지 않음)
+            except Exception as e:
+                log("모두 업데이트: 사이트 확인 실패", repr(e)[:160])
+        self.push_update(v, ids)
 
     def site_loop(self):
         """사이트 자동 업데이트: 30분마다 사이트에 새 버전이 있나 보고, 있으면 받아 나눠 준 뒤 중계도 다시 켠다.
@@ -724,7 +735,7 @@ class Hub:
                 wait = 1800
             time.sleep(wait)
 
-    def site_check(self):
+    def site_check(self, v=None):
         import urllib.request, hashlib, subprocess
         base = self.cfg.get("site_url") or SITE_URL
         get = lambda name, n: urllib.request.urlopen(urllib.request.Request(
@@ -752,7 +763,7 @@ class Hub:
             pass
         os.replace(tmp, path)
         log("사이트에서 새 버전 받음", VERSION, "→", ver, "— 내 PC 들에 나눠 주고 중계도 다시 켠다")
-        r = self.push_update(None)
+        r = self.push_update(v)                            # [모두 업데이트] 로 불렸으면 누른 바둑판에 결과도
         log("사이트 업데이트 나눔", "보냄 %d / 이미 최신 %d / 옛 버전 %d" % (len(r["sent"]), len(r["same"]), len(r["old"])))
         with self.lock:
             vs = list(self.viewers)
@@ -845,7 +856,7 @@ class Hub:
                         ids = set(json.loads(body.decode("utf-8")).get("ids") or []) or None if body else None
                     except Exception:
                         ids = None
-                    threading.Thread(target=self.push_update, args=(v, ids), daemon=True).start()
+                    threading.Thread(target=self.update_now, args=(v, ids), daemon=True).start()
                 elif typ == T_MON:                         # [모니터링 화면 설정] — 모든 수신 PC 에 바로
                     f = json.loads(body.decode("utf-8"))
                     ms, q = int(f.get("ms") or 0), int(f.get("q") or 0)
@@ -4421,9 +4432,19 @@ def agent_logon_task():
         log("로그온 작업 등록 오류", repr(e)[:160])
 
 
+def acct_exposed(cfg):
+    """이 PC 가 바둑판에 뜨는지. 계정 PC 는 Client 를 깐 PC 만 — Manager 만 깐 PC 는 보고 조종만 한다
+    (12-15 사용자: '메인만 받으면 바둑판에 노출되면 안 된다, 둘 다 받으면 노출'). 계정 없는 옛 방식은 그대로."""
+    if cfg.get("agent_off"):
+        return False
+    if not cfg.get("acct_tok"):
+        return True
+    return cfg.get("acct_role") != "manager" or bool(cfg.get("client_inst"))
+
+
 def run_agent(cfg):
     from PIL import ImageGrab
-    if cfg.get("agent_off"):                               # 바둑판에서 뺀 PC (조종만 하는 PC) — 화면 보내기를 켜지 않는다
+    if not acct_exposed(cfg):                              # 바둑판에서 뺀 PC · Manager 만 깐 PC — 화면 보내기를 켜지 않는다
         return
     if not agent_one():                                    # 2분마다 깨우는 로그온 작업 — 살아 있으면 조용히 끝
         return
@@ -5283,6 +5304,7 @@ def acct_login_flow(cfg, kind, uid, pw, join=True, board=None, say=lambda t: Non
         items["acct_board"] = bool(board)
         if board:
             items["agent_off"] = False                     # 바둑판에서 뺐던 PC 를 다시 넣음
+            items["client_inst"] = True                    # Client 를 깐 PC — Manager 를 함께 깔아도 바둑판에 뜬다
     cfg.update(items)
     save_cfg_items(items)
     acct_refresh(cfg)
@@ -5496,7 +5518,7 @@ def run_login(cfg, mode="manager"):
     def lay():
         """지금 고른 것(로그인/회원가입, 보기만)에 맞춰 칸을 다시 늘어놓는다."""
         keys = ["id", "pw"] + (["pw2", "em"] if st["mode"] == "signup" else [])
-        if is_cli or (mode == "manager" and v_board["on"]):
+        if is_cli:
             keys += ["nm", "no"]
         for k, (lb, box) in rows.items():
             lb.grid_forget()
@@ -5513,8 +5535,11 @@ def run_login(cfg, mode="manager"):
         sw.config(text="" if is_cli else ("이미 아이디가 있어요 — 로그인" if st["mode"] == "signup" else "처음이세요? 회원가입"))   # Client 는 가입 없이 로그인만 — 가입은 Manager 에서 (12-15 사용자·베타 '부컴에 깔 때 회원가입 창이 귀찮다')
         for w in (c_board, bar, msg, foot):
             w.pack_forget()
-        if mode == "manager":
+        if mode == "manager":                              # 바둑판에 뜨는 건 Client 를 깐 PC 만 (12-15)
             c_board.pack(fill="x", padx=px(26), pady=(px(10), 0))
+            c_board.config(text="이 PC 는 바둑판을 보고 조종만 합니다. 이 PC 도 바둑판에 띄우려면 Client 도 설치하세요.",
+                           fg=DIM, cursor="", wraplength=px(440), justify="left")
+            c_board.unbind("<Button-1>")
         if st["busy"]:
             bar.pack(fill="x", padx=px(26), pady=(px(12), 0))
         msg.pack(fill="x", padx=px(26), pady=(px(10), 0))
@@ -5570,18 +5595,16 @@ def run_login(cfg, mode="manager"):
         if kind == "signup" and not re.match(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$", email):
             msg.config(text="메일 주소를 넣으세요 — 문제가 생겼을 때 연락용이고, 로그인은 아이디로 합니다", fg=ERR)
             return
-        board = "keep"
-        if mode != "main":
-            board = None
-            if is_cli or v_board["on"]:
-                no, nm = e_no.get().strip(), e_nm.get().strip()
-                if no and not (no.isdigit() and 1 <= int(no) <= 99):
-                    msg.config(text="번호는 1~99 (비우면 빈 번호로)", fg=ERR)
-                    return
-                if not nm:
-                    msg.config(text="이 PC 의 이름을 넣으세요", fg=ERR)
-                    return
-                board = (int(no or 0), nm[:30])
+        board = "keep"                                     # Manager 는 바둑판에 뜨는지를 건드리지 않는다 (Client 를 함께 깐 PC 는 그대로)
+        if is_cli:
+            no, nm = e_no.get().strip(), e_nm.get().strip()
+            if no and not (no.isdigit() and 1 <= int(no) <= 99):
+                msg.config(text="번호는 1~99 (비우면 빈 번호로)", fg=ERR)
+                return
+            if not nm:
+                msg.config(text="이 PC 의 이름을 넣으세요", fg=ERR)
+                return
+            board = (int(no or 0), nm[:30])
         if setup:
             from tkinter import messagebox
             cu = ts_ctrl().rstrip("/")
@@ -5891,6 +5914,16 @@ def run_view(cfg):
                             st["agents"] = json.loads(body.decode("utf-8"))
                             st["relayout"] = True
                         acct_sync_slots(cfg, st["agents"])
+                        me_ = cfg["id"] or socket.gethostname()
+                        if not acct_exposed(cfg) and not st.get("self_drop") and any(a["id"] == me_ for a in st["agents"]):
+                            st["self_drop"] = True             # Manager 만 깐 이 PC 가 바둑판에 남아 있음 — 뺀다 (12-15 '회사 PC 가 바둑판에 뜬다')
+                            with slock:
+                                send_msg(s, T_RENAME, json.dumps({"drop": [me_]}).encode("utf-8"))
+                            log("이 PC 는 Manager 만 깔려 있어 바둑판에서 뺌", me_)
+                            ip_ = tailscale_ip()
+                            if ip_ and cfg.get("acct_tok"):     # 서버 자리표의 번호도 비운다 (새 Client 가 쓸 수 있게)
+                                threading.Thread(target=lambda: acct_call("slots_sync", {"slots": [{"ip": ip_, "no": 0, "name": ""}]},
+                                                                          tok=acct_tok(cfg), srv=cfg.get("acct_srv"), timeout=10), daemon=True).start()
                     elif typ == T_UPDATE:
                         st["upd"] = json.loads(body.decode("utf-8"))
                     elif typ == T_STAT:
@@ -6520,14 +6553,18 @@ def run_view(cfg):
             ags = [a for a in st["agents"] if a["online"]]
         can = [a for a in ags if ver_tuple(a.get("ver")) >= ver_tuple(UPDATE_MIN)]
         if not st["sock"]:
-            messagebox.showwarning("모두 업데이트", "중계에 연결되어 있지 않습니다.", parent=root)
+            messagebox.showwarning("모두 업데이트", "서버 PC 와 연결이 잠깐 끊겼어요.\n잠시 뒤에 다시 눌러 주세요.", parent=root)
             return
+        # 베타 사용자가 '집 PC(중계)·게임 PC·bat' 설명을 못 알아들음 → 사람이 말하듯 (12-15 사용자)
+        old_ = len(ags) - len(can)
         if not messagebox.askyesno("모두 업데이트",
-                                   "집 PC(중계)에 있는 최신 MoonView 를 켜져 있는 게임 PC 에 보내서 바꿉니다.\n"
-                                   "바뀌는 동안 그 PC 칸이 몇 초 꺼졌다가 다시 붙습니다.\n\n"
-                                   "받을 수 있는 PC: %d대\n"
-                                   "옛 버전이라 못 받는 PC: %d대 (이 PC 들은 bat 로 한 번만 직접)\n\n"
-                                   "진행할까요?" % (len(can), len(ags) - len(can)), parent=root):
+                                   "지금 바로 모든 PC 를 최신 버전으로 바꿀까요?\n\n"
+                                   "가만히 두셔도 30분 안에 PC 마다 알아서 바뀌어요.\n"
+                                   "기다리기 싫으시면 [예]를 눌러 주세요. 바로 최신 버전을 받아서\n"
+                                   "켜져 있는 PC %d대 모두에 나눠 드릴게요.\n\n"
+                                   "바뀌는 동안 PC 칸이 몇 초 꺼졌다가 다시 켜져요. 게임은 그대로예요." % len(ags)
+                                   + ("\n\n※ %d대는 너무 옛 버전이라, 그 PC 에서 설치 파일을 한 번 다시 실행해 주셔야 해요." % old_ if old_ else ""),
+                                   parent=root):
             return
         try:
             with slock:
@@ -6535,22 +6572,28 @@ def run_view(cfg):
         except Exception as e:
             messagebox.showerror("모두 업데이트", "보내지 못했습니다: %r" % e, parent=root)
             return
-        status.configure(text="업데이트 보내는 중…")
-        hold[0] = time.time() + 15
+        status.configure(text="최신 버전을 받아서 나눠 주는 중이에요…")
+        hold[0] = time.time() + 30
 
     def show_update(r):
         from tkinter import messagebox
         if r.get("err"):
             messagebox.showerror("모두 업데이트", r["err"], parent=root)
             return
-        lines = ["새 버전 %s" % ver_disp(r.get("ver", "")), "",
-                 "보냄 (몇 초 뒤 다시 붙음): %d대" % len(r["sent"]),
-                 "이미 최신: %d대" % len(r["same"]),
-                 "옛 버전이라 못 받음: %d대" % len(r["old"])]
+        vd = ver_disp(r.get("ver", ""))
+        if r["sent"]:
+            lines = ["최신 버전(%s)으로 바꾸고 있어요!" % vd, "",
+                     "PC %d대가 몇 초 뒤에 새 버전으로 다시 켜져요." % len(r["sent"])]
+            if r["same"]:
+                lines.append("(%d대는 이미 최신이었어요)" % len(r["same"]))
+        elif r["old"]:
+            lines = ["최신 버전은 %s 이에요." % vd]
+        else:
+            lines = ["모든 PC 가 이미 최신 버전(%s)이에요." % vd, "따로 바꿀 게 없어요."]
         if r["old"]:
-            lines += ["", "아래 PC 는 게임PC_업데이트.bat 를 한 번 직접 눌러 주세요:"] + ["  · " + n for n in r["old"]]
+            lines += ["", "아래 PC 는 너무 옛 버전이라 바로 못 바꿨어요.", "그 PC 에서 설치 파일을 한 번 다시 실행해 주세요:"] + ["  · " + n for n in r["old"]]
         if r.get("view"):
-            lines += ["", "이 바둑판도 확인을 누르면 새 버전으로 다시 켜집니다."]
+            lines += ["", "이 화면도 [확인]을 누르면 새 버전으로 다시 켜져요."]
         messagebox.showinfo("모두 업데이트", "\n".join(lines), parent=root)
 
     tk.Button(bar, text="⬆ 모두 업데이트", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
@@ -6570,6 +6613,7 @@ def run_view(cfg):
     m_opt.add_command(label="PC 배치 설정…", command=lambda: settings_dialog("layout"))
     m_opt.add_command(label="모니터링 화면 설정…", command=lambda: settings_dialog("mon"))
     m_opt.add_command(label="캡처 저장 위치…", command=lambda: settings_dialog("cap"))
+    m_opt.add_command(label="번호 정리 (1번부터 겹침 없이)…", command=lambda: renumber_all())
     if cfg.get("acct_tok"):                                # 계정으로 로그인한 바둑판 (12-14)
         def mk_inst():
             from tkinter import messagebox
@@ -6953,15 +6997,20 @@ def run_view(cfg):
                 info.configure(text="이름을 넣어 주세요")
                 return
             items = [{"id": aid, "no": no, "name": name}]
-            other = next((x for x in ags if no and x["no"] == no and x["id"] != aid), None)
-            if other:
-                r = messagebox.askyesnocancel(
-                    "번호·이름 바꾸기", "%d번은 이미 '%s' 입니다.\n\n[예] 두 PC 번호를 맞바꿉니다 (그 PC 는 %s)\n[아니요] 둘 다 %d번으로 둡니다"
-                    % (no, other["name"], ("%d번으로" % a["no"]) if a["no"] else "번호 없음으로", no), parent=w)
-                if r is None:
+            others = [x for x in ags if no and x["no"] == no and x["id"] != aid]
+            if others:                                     # 같은 번호는 두지 않는다 — 그 PC(들)에는 겹치지 않는 번호를 준다
+                # 예전엔 [아니요]=둘 다 같은 번호로 둘 수 있었고, 이미 겹친 번호를 맞바꾸면 겹침이 옮겨 다니기만 해 정리가 안 됐다 (12-15 베타 '1 2 2 3 4')
+                used = {x["no"] for x in ags if x["no"] and x["id"] != aid and x not in others} | {no}
+                gives = []
+                for x in others:
+                    g_ = a["no"] if a["no"] and a["no"] not in used else next(i for i in range(1, 10000) if i not in used)
+                    used.add(g_)
+                    gives.append((x, g_))
+                if not messagebox.askyesno("번호·이름 바꾸기", "%d번은 이미 %s 입니다.\n\n번호를 맞바꿀까요?\n(%s)" % (
+                        no, ", ".join("'%s'" % x["name"] for x in others),
+                        ", ".join("'%s' 는 %d번으로" % (x["name"], g_) for x, g_ in gives)), parent=w):
                     return
-                if r:
-                    items.append({"id": other["id"], "no": a["no"] or 0, "name": other["name"]})
+                items += [{"id": x["id"], "no": g_, "name": x["name"]} for x, g_ in gives]
             if send({"set": items}):
                 w.destroy()
 
@@ -6990,10 +7039,37 @@ def run_view(cfg):
         en.focus_set()
         en.select_range(0, "end")
 
+    def renumber_all():
+        """[번호 정리] 지금 순서(번호 → 이름) 그대로 1번부터 겹침·빈칸 없이 다시 매긴다."""
+        from tkinter import messagebox
+        if not st["sock"]:
+            messagebox.showinfo("번호 정리", "지금 서버에 연결돼 있지 않습니다 — 다시 붙은 뒤에 해 주세요.", parent=root)
+            return
+        with lock:
+            ags = sorted(st["agents"], key=lambda a: (a["no"] == 0, a["no"], a["name"]))
+        items = [{"id": a["id"], "no": i + 1, "name": a["name"], "_old": a["no"]} for i, a in enumerate(ags) if a["no"] != i + 1]
+        if not items:
+            messagebox.showinfo("번호 정리", "번호가 이미 1번부터 겹침 없이 정리돼 있습니다.", parent=root)
+            return
+        lines = ["%s : %s → %d번" % (x["name"][:24], ("%d번" % x["_old"]) if x["_old"] else "번호 없음", x["no"]) for x in items]
+        if len(lines) > 15:
+            lines = lines[:15] + ["… 외 %d대" % (len(lines) - 15)]
+        if not messagebox.askyesno("번호 정리", "1번부터 겹침·빈칸 없이 다시 매깁니다 (지금 순서 그대로).\n\n" + "\n".join(lines) + "\n\n바꿀까요?", parent=root):
+            return
+        try:
+            with slock:
+                send_msg(st["sock"], T_RENAME, json.dumps({"set": [{k: v for k, v in x.items() if k != "_old"} for x in items]},
+                                                          ensure_ascii=False).encode("utf-8"))
+            status.configure(text="번호를 정리했습니다 (%d대)" % len(items))
+            log("번호 정리", len(items))
+        except Exception as e:
+            messagebox.showinfo("번호 정리", "보내지 못했습니다: %r" % e, parent=root)
+
     def pc_menu(e, aid):
         """칸·줄 오른쪽 클릭 메뉴."""
         m = tk.Menu(root, tearoff=0, font=("맑은 고딕", 10))
         m.add_command(label="번호·이름 바꾸기…", command=lambda: rename_dialog(aid))
+        m.add_command(label="번호 정리 (1번부터 겹침 없이)…", command=renumber_all)
         m.add_command(label="바둑판에서 빼기…", command=lambda: drop_pc(aid))
         try:
             m.tk_popup(e.x_root, e.y_root)

@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.188"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.189"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -2682,6 +2682,94 @@ def agent_leave():
     os._exit(0)
 
 
+# ── SYSTEM 누르기 도우미 (12-16 사용자: '크롬에서는 클릭이 되는데 문뷰에서는 경고문 뜨고부터 안 눌러져') ──
+# no5 에 SmartScreen 경고가 뜨자 관리자로 도는 수신의 클릭을 윈도우가 막았다(더 높은 권한 창). 크롬 원격은 SYSTEM 으로 눌러서 됨.
+# 지킴이(SYSTEM)가 로그인한 세션에 도우미를 띄우고, 수신은 조작을 이름 붙은 관(파이프)으로 넘긴다.
+# 관은 SYSTEM 이 만들어 관리자·SYSTEM 만 쓸 수 있다 (윈도우 기본 — 보통 사용자 프로그램은 못 씀).
+INP = {"c": None, "t": 0.0}
+
+
+def inp_pipe(sid=None):
+    import ctypes
+    if sid is None:
+        n = ctypes.c_ulong()
+        ctypes.windll.kernel32.ProcessIdToSessionId(ctypes.windll.kernel32.GetCurrentProcessId(), ctypes.byref(n))
+        sid = n.value
+    return r"\\.\pipe\MoonViewInp%d" % sid
+
+
+def inp_send(ev):
+    """조작 하나를 SYSTEM 도우미에게 — 못 넘기면 False (그럼 수신이 직접 누른다)."""
+    if IS_SYS[0] or ROLE != "agent":
+        return False
+    c = INP["c"]
+    if c is None:
+        if time.time() - INP["t"] < 5:
+            return False
+        INP["t"] = time.time()
+        try:
+            from multiprocessing.connection import Client
+            c = INP["c"] = Client(inp_pipe(), family="AF_PIPE")
+            log("SYSTEM 누르기 도우미에 붙음 — 경고창(SmartScreen 등) 같은 높은 권한 창도 눌린다")
+        except Exception:
+            return False
+    try:
+        c.send_bytes(json.dumps(ev).encode("utf-8"))
+        return True
+    except Exception as e:
+        log("SYSTEM 누르기 도우미와 끊김 — 직접 누름", repr(e)[:80])
+        INP["c"] = None
+        try:
+            c.close()
+        except Exception:
+            pass
+        return False
+
+
+def run_inp():
+    """SYSTEM 누르기 도우미 (지킴이가 로그인한 세션에 띄움): 수신이 넘긴 조작을 지금 앞 화면에서 누른다."""
+    import ctypes
+    from multiprocessing.connection import Listener
+    if not is_system():
+        return
+    k = ctypes.windll.kernel32
+    k.CreateMutexW.restype = ctypes.c_void_p
+    h = k.CreateMutexW(None, True, "Local\\MoonViewInp")
+    if h and k.GetLastError() == 183:
+        return
+    IS_SYS[0] = True
+    me = os.path.abspath(__file__)
+    mt = os.path.getmtime(me)
+
+    def watch():                                           # 업데이트되면 끝 — 지킴이가 새 코드로 다시 띄운다
+        while os.path.getmtime(me) == mt:
+            time.sleep(3)
+        log("moonview.py 가 바뀜 — 누르기 도우미 끝")
+        os._exit(0)
+    threading.Thread(target=watch, daemon=True).start()
+    ls = Listener(inp_pipe(), family="AF_PIPE")
+    log("누르기 도우미 시작 (SYSTEM)", VERSION, inp_pipe())
+
+    def serve(c):
+        try:
+            while True:
+                ev = json.loads(c.recv_bytes(4096))
+                if isinstance(ev, dict) and ev.get("t") in ("d", "u", "w", "r", "k", "m"):   # 마우스·키만 (복사 글·나가기는 수신이)
+                    do_input(ev)
+        except (EOFError, OSError):
+            pass
+        except Exception as e:
+            log("누르기 도우미 오류", repr(e)[:120])
+        finally:
+            c.close()
+    while True:
+        try:
+            threading.Thread(target=serve, args=(ls.accept(),), daemon=True).start()
+        except Exception as e:
+            log("누르기 도우미 받기 오류", repr(e)[:120])
+            time.sleep(1)
+
+
 def do_input(ev):
     """보는 쪽이 큰 창에서 한 조작을 이 PC 에서 그대로 한다. x·y 는 화면 비율(0~1) — 주 모니터 기준."""
     if ev.get("t") == "leave":
@@ -2692,6 +2780,8 @@ def do_input(ev):
         agent_clip_in(ev)
         return
     CLIP["inp"] = time.time()
+    if inp_send(ev):                                       # SYSTEM 누르기 도우미가 대신 누른다
+        return
     input_desk()
     import ctypes
     u = ctypes.windll.user32
@@ -3958,7 +4048,7 @@ def guard_install():
         log("지킴이 등록 오류", repr(e)[:160])
 
 
-def guard_spawn(sid, extra):
+def guard_spawn(sid, extra, role="agent", desk="winsta0\\winlogon"):
     """SYSTEM 권한 그대로 그 세션의 로그인 화면(winsta0\\winlogon)에 수신을 띄운다 — 리모트티·Sunshine 과 같은 방식."""
     import ctypes
     from ctypes import wintypes as W
@@ -3988,9 +4078,9 @@ def guard_spawn(sid, extra):
         if not a.SetTokenInformation(dup, 12, ctypes.byref(sv), 4):
             return "세션 지정 실패 %d" % k.GetLastError()
         si, pi = SI(), PI()
-        si.cb, si.lpDesktop = ctypes.sizeof(SI), "winsta0\\winlogon"
+        si.cb, si.lpDesktop = ctypes.sizeof(SI), desk
         pyw = sys.executable.replace("python.exe", "pythonw.exe")
-        cmd = ctypes.create_unicode_buffer('"%s" "%s" agent %s' % (pyw, os.path.abspath(__file__), " ".join(extra)))
+        cmd = ctypes.create_unicode_buffer('"%s" "%s" %s %s' % (pyw, os.path.abspath(__file__), role, " ".join(extra)))
         if not a.CreateProcessAsUserW(dup, None, cmd, None, None, False, 0x08000000, None, HERE, ctypes.byref(si), ctypes.byref(pi)):
             return "띄우기 실패 %d" % k.GetLastError()
         k.CloseHandle(pi.hThread)
@@ -4025,7 +4115,7 @@ def run_guard(cfg, extra):
     threading.Thread(target=heal_loop, daemon=True).start()   # 막히는 흔한 경우를 스스로 고침 (12-14)
     me = os.path.abspath(__file__)
     mt = os.path.getmtime(me)
-    last = 0.0
+    last = last_inp = 0.0
     while True:
         time.sleep(3)
         try:
@@ -4036,7 +4126,12 @@ def run_guard(cfg, extra):
                                  creationflags=0x00000008 | 0x00000200, close_fds=True)
                 os._exit(0)
             sid = k.WTSGetActiveConsoleSessionId()
-            if sid in (0, 0xFFFFFFFF) or wts_user(sid):
+            if sid in (0, 0xFFFFFFFF):
+                continue
+            if wts_user(sid):                              # 로그인함 — SYSTEM 누르기 도우미가 있게 (높은 권한 경고창도 눌리게)
+                if not mutex_there("Session\\%d\\MoonViewInp" % sid) and time.time() - last_inp > 15:
+                    last_inp = time.time()
+                    log("누르기 도우미 띄움", "세션 %d" % sid, guard_spawn(sid, [], "inp", "winsta0\\default"))
                 continue
             if mutex_there("Session\\%d\\MoonViewSysAgent" % sid) or time.time() - last < 15:
                 continue
@@ -11024,7 +11119,7 @@ def main():
         except Exception as e:
             print("실패 %r" % e)
         return
-    if not args or args[0] not in ("hub", "agent", "view", "setup", "guard", "check", "login", "client"):
+    if not args or args[0] not in ("hub", "agent", "view", "setup", "guard", "check", "login", "client", "inp"):
         print(__doc__)
         return
     ROLE = args[0]
@@ -11075,6 +11170,8 @@ def main():
         run_agent(cfg)
     elif ROLE == "guard":
         run_guard(cfg, args[1:])
+    elif ROLE == "inp":
+        run_inp()
     else:
         try:                                               # 바둑판이 소리 없이 꺼지면 왜 꺼졌는지 남긴다
             import faulthandler

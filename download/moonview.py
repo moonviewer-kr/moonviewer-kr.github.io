@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.189"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.190"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -348,9 +348,19 @@ class Hub:
         log("중계 시작", self.cfg["bind"], self.cfg["port"], VERSION)
         threading.Thread(target=self.site_loop, daemon=True).start()
         threading.Thread(target=self.ts_expiry_loop, daemon=True).start()
-        while True:
-            c, addr = s.accept()
-            threading.Thread(target=self.handle, args=(c, addr), daemon=True).start()
+        while True:                                        # 여기서 오류 하나로 중계가 통째로 꺼졌다 (12-16 23:10 기록 없이 꺼져 22대가 다 나감) — 기록하고 계속
+            try:
+                c, addr = s.accept()
+            except Exception as e:
+                log("연결 받기 오류 — 중계는 계속", repr(e)[:160])
+                time.sleep(0.5)
+                continue
+            try:
+                threading.Thread(target=self.handle, args=(c, addr), daemon=True).start()
+            except Exception as e:
+                log("연결 처리 시작 오류 — 중계는 계속", repr(e)[:160], "스레드", threading.active_count())
+                c.close()
+                time.sleep(0.5)
 
     def handle(self, c, addr):
         try:
@@ -4802,6 +4812,32 @@ def agent_logon_task():
         log("로그온 작업 등록 오류", repr(e)[:160])
 
 
+def hub_watch(cfg):
+    """이 PC 가 중계면(시작 프로그램에 MoonViewHub) 중계가 꺼져 있을 때 다시 켠다 — 로그인할 때 한 번만 켜져서,
+    꺼지면(12-16 23:10 오류 기록 없이) 22대가 모두 나간 채로 있었다."""
+    import winreg, subprocess
+    port, down = int(cfg.get("port") or 47800), 0.0
+    while True:
+        time.sleep(10)
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as kk:
+                cmd = winreg.QueryValueEx(kk, "MoonViewHub")[0]
+        except OSError:
+            continue
+        try:
+            if any(st_ == 2 and lp == port for st_, la, lp, ra, rp in tcp_table()):
+                down = 0.0
+                continue
+            down = down or time.time()
+            if time.time() - down >= 20:
+                log("중계가 꺼져 있음 — 다시 켬")
+                subprocess.Popen(cmd, cwd=HERE, creationflags=0x00000008 | 0x00000200, close_fds=True)
+                down = 0.0
+                time.sleep(30)
+        except Exception as e:
+            log("중계 지키기 오류", repr(e)[:120])
+
+
 def acct_exposed(cfg):
     """이 PC 가 바둑판에 뜨는지. 계정 PC 는 Client 를 깐 PC 만 — Manager 만 깐 PC 는 보고 조종만 한다
     (12-15 사용자: '메인만 받으면 바둑판에 노출되면 안 된다, 둘 다 받으면 노출'). 계정 없는 옛 방식은 그대로."""
@@ -4825,6 +4861,7 @@ def run_agent(cfg):
     else:
         threading.Thread(target=lambda: (agent_logon_task(), guard_install(), check_lnk()), daemon=True).start()
         threading.Thread(target=frl_watch, daemon=True).start()
+        threading.Thread(target=hub_watch, args=(cfg,), daemon=True).start()
     try:
         SUN_QUIET[0] = sunshine_off(cfg)
         if SUN_QUIET[0].startswith(("PyAV", "다시")):        # 고화질을 쓰는 PC 만 알림 끄기 (꺼 둔 Sunshine 을 다시 켜지 않게)
@@ -11165,7 +11202,23 @@ def main():
         log("암호(token)가 비어 있다 — 중계 PC 의 moonview.json 에서 복사해 넣어야 한다")
         return
     if ROLE == "hub":
-        Hub(cfg).serve()
+        import ctypes
+        k_ = ctypes.windll.kernel32
+        k_.CreateMutexW.restype = ctypes.c_void_p
+        h_ = k_.CreateMutexW(None, True, "Local\\MoonViewHub")   # 중계는 하나만 (다시 켜기와 시작 프로그램이 겹쳐도)
+        if h_ and k_.GetLastError() == 183 and k_.WaitForSingleObject(ctypes.c_void_p(h_), 8000) not in (0, 0x80):
+            return
+        try:                                               # 소리 없이 꺼지면 왜 꺼졌는지 남긴다
+            import faulthandler
+            faulthandler.enable(open(os.path.join(HERE, "moonview_hub_crash.log"), "a"))
+        except Exception:
+            pass
+        try:
+            Hub(cfg).serve()
+        except BaseException:
+            import traceback
+            log("중계 오류로 꺼짐", traceback.format_exc())
+            raise
     elif ROLE == "agent":
         run_agent(cfg)
     elif ROLE == "guard":

@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.186"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.187"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -1058,9 +1058,10 @@ def ensure_sdl():
     return False
 
 
-VID_ENC = [("h264_nvenc", {"preset": "p1", "tune": "ull", "rc": "cbr", "zerolatency": "1", "delay": "0"}),
-           ("h264_amf", {"usage": "ultralowlatency", "rc": "cbr", "quality": "speed"}),
-           ("h264_qsv", {"preset": "veryfast", "async_depth": "1"}),
+# forced-idr: 키 장을 달라고 하면 처음부터 풀 수 있는 IDR(+SPS) 로 — 그냥 I 장이면 중간에 붙은 바둑판(나눠 받기)이 못 푼다 (12-16)
+VID_ENC = [("h264_nvenc", {"preset": "p1", "tune": "ull", "rc": "cbr", "zerolatency": "1", "delay": "0", "forced-idr": "1"}),
+           ("h264_amf", {"usage": "ultralowlatency", "rc": "cbr", "quality": "speed", "forced_idr": "1"}),
+           ("h264_qsv", {"preset": "veryfast", "async_depth": "1", "forced_idr": "1"}),
            ("h264_mf", {"rate_control": "cbr", "scenario": "display_remoting", "hw_encoding": "1"}),
            ("libx264", {"preset": "ultrafast", "tune": "zerolatency"})]
 VID_LIVE = [0]
@@ -1683,6 +1684,177 @@ class VURecv:
             pass
 
 
+VID_PUB = {"p": None}       # 지금 '보는 중'(빠르게)으로 찍고 압축하는 연결 — 같은 PC 를 또 보는 바둑판은 여기서 한 벌을 나눠 받는다 (12-16)
+
+
+def vid_share_eff(pub):
+    """나눠 주는 연결의 실제 속도·화질 단계 = 보는 곳들 중 가장 빠른 속도 · 가장 낮춘 단계 (회선이 제일 나쁜 곳에 맞춤)."""
+    c = pub["ctl"]
+    with pub["lk"]:
+        subs = list(pub["subs"])
+    rs = [x["rate"] for x in subs] + ([] if pub["gone"] else [c["rate_own"]])
+    ls = [x["lv"] for x in subs] + ([] if pub["gone"] else [c["lv_own"]])
+    c["rate"], c["lv"] = max(rs or [1]), max(ls or [0])
+    c["ev"].set()
+
+
+def vid_share_key(pub, sb):
+    """나눠 받는 곳이 새 키 장을 원함 — 그 곳은 키 장까지 건너뛰고, 키 장 요청은 2초에 한 번만
+    (그래픽카드 직접 압축은 키 장을 만들려면 다시 켜야 해서, 느린 곳이 처음 보던 화면까지 자꾸 끊기게 하지 않게)."""
+    sb["need"] = True
+    now = time.time()
+    if now - sb.get("kt", 0.0) >= 2.0:
+        sb["kt"] = now
+        pub["ctl"]["key"] = True
+        pub["ctl"]["ev"].set()
+
+
+def vid_share_push(pub, kind, data):
+    """찍고 압축한 장(또는 압축기 정보·5초 속도)을 나눠 받는 바둑판들 줄에. 밀린 곳은 버리고 새 키 장부터."""
+    if not pub or not pub["subs"]:
+        return
+    key = kind == "v" and h264_key(data)
+    with pub["lk"]:
+        subs = list(pub["subs"])
+    for sb in subs:
+        if kind == "v" and sb["need"] and not key:
+            continue
+        try:
+            sb["q"].put_nowait((kind, data))
+            if key:
+                sb["need"] = False
+        except Exception:                                  # 그 바둑판이 못 따라옴 — 새 키 장부터
+            if kind == "v":
+                vid_share_key(pub, sb)
+
+
+def vid_sub(cfg, req):
+    """같은 PC 를 이미 다른 바둑판이 보고 있으면 — 새로 찍고 압축하지 않고 그 한 벌을 같이 보낸다.
+    (예전엔 보는 곳마다 따로 찍고 압축해 게임 PC CPU 가 90% 넘게 차고, 먼저 보던 쪽은 1초 1장으로 떨어졌다 — 12-16 회사+집 no4.)
+    나눠 받았으면 True (끝날 때까지 여기서), 나눠 줄 게 없으면 False (원래대로 새로 찍는다)."""
+    import queue
+    pub = VID_PUB["p"]
+    if not pub or pub["end"] or pub["ctl"]["rate"] < 30:
+        return False
+    fps = max(10, min(60, int(req.get("fps") or 60)))
+    sb = {"q": queue.Queue(maxsize=30), "need": True, "rate": max(1, min(fps, int(req.get("rate") or fps))), "lv": 0}
+    s, dead, vu, slk, ab = None, [False], [None], threading.Lock(), [False]
+
+    def tsend(t, body):
+        with slk:
+            send_msg(s, t, body)
+
+    def vu_start(u):
+        try:
+            v = VUSend(str(u["ip"]), int(u["port"]), bytes.fromhex(str(u["tok"]))[:8])
+            vu[0] = v
+            tsend(T_VINFO, json.dumps({"udp": {"port": v.port}}).encode("utf-8"))
+            t0 = time.time()
+            while not v.ok and not dead[0] and time.time() - t0 < 6:
+                time.sleep(0.05)
+            log("UDP 화면 길 (나눠 받기)", "열림" if v.ok else "안 열림 — TCP 그대로", u.get("ip"))
+        except Exception as e:
+            log("UDP 화면 시작 실패", repr(e)[:120])
+
+    def want_key():
+        vid_share_key(pub, sb)
+
+    def ctl_rd():
+        try:
+            while not dead[0]:
+                try:
+                    typ, body = recv_msg(s)
+                except socket.timeout:
+                    continue
+                if typ == T_VID:
+                    d = json.loads(body.decode("utf-8"))
+                    sb["rate"] = max(1, min(fps, int(d.get("fps") or fps)))
+                    if d.get("ab"):
+                        ab[0] = True
+                    if "lv" in d:
+                        sb["lv"] = max(0, min(len(VID_LV) - 1, int(d.get("lv") or 0)))
+                    if d.get("key"):
+                        want_key()
+                    vid_share_eff(pub)
+                    if isinstance(d.get("udp"), dict) and not vu[0]:
+                        threading.Thread(target=vu_start, args=(d["udp"],), daemon=True).start()
+                    if d.get("udp_off") and vu[0]:
+                        vu[0].ok = vu[0].on = False
+                        want_key()
+                        log("UDP 화면 끊김 — TCP 로 (나눠 받기)", vu[0].st)
+        except Exception:
+            pass
+        dead[0] = True
+    try:
+        s = socket.create_connection((cfg["hub"], cfg["port"]), timeout=10)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        send_msg(s, T_HELLO, json.dumps({"role": "vsrc", "token": cfg["token"], "sid": req.get("sid")}).encode("utf-8"))
+        s.settimeout(15)
+        with pub["lk"]:
+            if pub["end"]:
+                return True                                # 그새 끝남 — 바둑판이 잠시 뒤 다시 연다
+            pub["subs"].append(sb)
+        threading.Thread(target=ctl_rd, daemon=True).start()
+        want_key()
+        vid_share_eff(pub)
+        log("TCP 화면 나눠 받기 — 이미 찍고 있는 한 벌을 같이 보냄 (보는 곳 %d)" % (len(pub["subs"]) + (0 if pub["gone"] else 1)))
+        if pub.get("info"):
+            tsend(T_VINFO, json.dumps(dict(pub["info"], 나눔=1)).encode("utf-8"))
+        while not dead[0]:
+            try:
+                it = sb["q"].get(timeout=1)
+            except queue.Empty:
+                if pub["end"]:
+                    break
+                continue
+            if it is None:
+                break
+            kind, data = it
+            if kind != "v":
+                tsend(T_VINFO, json.dumps({kind: data} if kind == "stat" else dict(data, 나눔=1)).encode("utf-8"))
+                continue
+            if ab[0]:
+                data = data + struct.pack(">Q", int(time.time() * 1000)) + VID_TS
+            v = vu[0]
+            if v and v.ok:
+                if not v.on:
+                    v.on = True
+                    tsend(T_VINFO, json.dumps({"udp_on": v.seq}).encode("utf-8"))
+                v.send(data, h264_key(data))
+                if v.idr:                                  # 바둑판이 UDP 조각을 잃음 — 새 키 장부터
+                    v.idr = False
+                    want_key()
+            else:
+                tsend(T_VID, data)
+    except Exception as e:
+        if not isinstance(e, (OSError, ConnectionError)):
+            log("TCP 화면 나눠 받기 오류", repr(e)[:160])
+    finally:
+        dead[0] = True
+        with pub["lk"]:
+            if sb in pub["subs"]:
+                pub["subs"].remove(sb)
+            last = pub["gone"] and not pub["subs"]
+        if last:                                           # 처음 보던 바둑판은 이미 떠났고 나도 끝 — 찍기·압축도 끝낸다
+            pub["dead"][0] = True
+            pub["ctl"]["ev"].set()
+        else:
+            vid_share_eff(pub)
+        try:
+            if vu[0]:
+                vu[0].close()
+        except Exception:
+            pass
+        try:
+            if s:
+                s.close()
+        except Exception:
+            pass
+        log("TCP 화면 나눠 받기 끝")
+    return True
+
+
 def vid_send(cfg, req):
     """TCP 화면 (리모트티 방식). 보는 중(60장)은 ffmpeg 로 그래픽카드 안에서 찍고 압축 (CPU 거의 안 씀),
     미리 받기(4장)나 ffmpeg 가 없을 때는 PyAV 로 (찍은 장을 CPU 로 꺼내 압축). 둘 사이를 오갈 때 끊김 없이 넘긴다 —
@@ -1691,6 +1863,8 @@ def vid_send(cfg, req):
     k32 = ctypes.windll.kernel32
     k32.GetCurrentThread.restype = ctypes.c_void_p      # 64비트 손잡이 그대로 넘기게
     k32.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    if int(req.get("rate") or req.get("fps") or 60) >= 30 and vid_sub(cfg, req):   # 이미 같은 화면을 찍는 중 — 한 벌 나눠 받음
+        return
     if VID_LIVE[0] >= 2:                                   # 한 PC 에 동시에 둘까지 (그래픽카드 압축기 수 제한)
         return
     has_av = av_quick() or (not ff_path() and ensure_av())   # ffmpeg 가 있으면 PyAV 는 없어도 된다 (깔기를 기다리지 않음)
@@ -1715,12 +1889,23 @@ def vid_send(cfg, req):
         kbps = max(2000, min(60000, int(req.get("kbps") or 15000)))
         mw = int(req.get("w") or 0)                        # 바둑판이 고른 1:1 화면 폭 (0 = 원래) — CPU 압축일 때만 줄인다
         ctl = {"rate": max(1, min(fps, int(req.get("rate") or fps))), "ev": threading.Event(), "lv": 0, "ab": False, "key": False, "lv_me": 0}
+        ctl["rate_own"], ctl["lv_own"] = ctl["rate"], 0    # 내 바둑판이 원하는 것 (나눠 받는 곳이 있으면 ctl 은 그중 큰 값)
+        pub = {"ctl": ctl, "subs": [], "lk": threading.Lock(), "info": None, "gone": False, "end": False, "dead": dead}
+
+        def pub_take():
+            """보는 중(빠르게)이 되면 이 연결이 나눠 주는 쪽 — 지금 나눠 주는 게 없거나 느리게(미리 받기)일 때만."""
+            p_ = VID_PUB["p"]
+            if ctl["rate"] >= 30 and p_ is not pub and (not p_ or p_["end"] or (p_["ctl"]["rate"] < 30 and not p_["subs"])):
+                VID_PUB["p"] = pub
+        pub_take()
         spec = [None]                                      # 지금 압축기 (이름, 옵션, CPU 압축?, 원래 폭, 원래 높이) — 단계가 바뀌면 같은 걸 다른 크기로 다시 만든다
         VID_CTLS.append(ctl)
         vid_one_high(ctl)
         slk, vu = threading.Lock(), [None]                 # TCP 보내기 잠금 (조절 일꾼도 보낸다) · UDP 화면
 
         def tsend(t, body):
+            if pub["gone"]:                                # 내 바둑판은 떠났고 나눠 받는 곳만 남음
+                return
             with slk:
                 send_msg(s, t, body)
 
@@ -1738,6 +1923,9 @@ def vid_send(cfg, req):
 
         def vsend(data):
             """한 장 보내기 — UDP 길이 열렸으면 UDP 로 (처음 넘어갈 때 TCP 로 '여기부터 UDP' 표시), 아니면 TCP."""
+            vid_share_push(pub, "v", data)                 # 같은 화면을 보는 다른 바둑판들에도 이 한 벌을
+            if pub["gone"]:
+                return
             if ctl["ab"]:                                  # 새 바둑판 — 장 끝에 보낸 때(ms)를 붙인다 (옛 바둑판엔 안 붙임)
                 data = data + struct.pack(">Q", int(time.time() * 1000)) + VID_TS
             v = vu[0]
@@ -1769,17 +1957,23 @@ def vid_send(cfg, req):
                         continue
                     if typ == T_VID:
                         d = json.loads(body.decode("utf-8"))
-                        ctl["rate"] = max(1, min(fps, int(d.get("fps") or fps)))
+                        r_ = max(1, min(fps, int(d.get("fps") or fps)))
+                        p_ = VID_PUB["p"]
+                        if r_ >= 30 > ctl["rate_own"] and p_ and p_ is not pub and not p_["end"] and p_["ctl"]["rate"] >= 30:
+                            log("다른 바둑판이 이 PC 를 보는 중 — 이 연결은 끝내고 그 한 벌을 나눠 받게 한다")
+                            break                          # 바둑판이 곧 다시 열면 vid_sub 로 붙는다 (예전엔 서로 1초 1장으로 밀어냈다)
+                        ctl["rate_own"] = r_
                         if d.get("ab"):
                             ctl["ab"] = True
                         if "lv" in d:
                             lv_ = max(0, min(len(VID_LV) - 1, int(d.get("lv") or 0)))
-                            if lv_ != ctl["lv"]:
-                                log("화질 단계", ctl["lv"], "→", lv_, "(바둑판이 밀린다고 함)" if lv_ > ctl["lv"] else "(여유 생김)")
-                                ctl["lv"] = lv_
+                            if lv_ != ctl["lv_own"]:
+                                log("화질 단계", ctl["lv_own"], "→", lv_, "(바둑판이 밀린다고 함)" if lv_ > ctl["lv_own"] else "(여유 생김)")
+                                ctl["lv_own"] = lv_
                         if d.get("key"):
                             ctl["key"] = True
-                        ctl["ev"].set()
+                        vid_share_eff(pub)
+                        pub_take()
                         vid_one_high(ctl)
                         if isinstance(d.get("udp"), dict) and not vu[0]:   # 바둑판이 UDP 로 받겠다 — 길을 연다
                             threading.Thread(target=vu_start, args=(d["udp"],), daemon=True).start()
@@ -1789,6 +1983,13 @@ def vid_send(cfg, req):
                             log("UDP 화면 끊김 — TCP 로", vu[0].st)
             except Exception:
                 pass
+            with pub["lk"]:
+                pub["gone"] = True
+                keep = bool(pub["subs"]) and not dead[0]
+            if keep:                                       # 내 바둑판은 떠났지만 같은 화면을 나눠 받는 곳이 남음 — 찍기·압축은 계속
+                log("처음 보던 바둑판이 떠남 — 나눠 받는 곳 %d 를 위해 계속 찍는다" % len(pub["subs"]))
+                vid_share_eff(pub)
+                return
             dead[0] = True                                 # 바둑판이 끊음 — 보내는 쪽도 끝낸다 (예전엔 몰라서, 그림을 안 보내며 기다리던 미리 받기(no3 처럼 PyAV 없는 PC)가
             ctl["ev"].set()                                # 끝나지 않고 '동시에 둘' 자리를 차지 → 그 뒤로 그 PC 를 열어도 TCP 화면이 안 옴 (12-13 no3 실측)
         threading.Thread(target=ctl_rd, daemon=True).start()
@@ -1833,6 +2034,7 @@ def vid_send(cfg, req):
                                   "처리최대ms": round(INLAG["slow"], 1)}
                     INLAG.update(n=0, max=0.0, drop=0, slow=0.0)
                 tsend(T_VINFO, json.dumps({"stat": st5}).encode("utf-8"))
+                vid_share_push(pub, "stat", st5)
                 sk.update(t=time.time(), cap=0, enc=0, enc_s=0.0, send_s=0.0)
 
         def info(name, w, h):
@@ -1840,6 +2042,8 @@ def vid_send(cfg, req):
             d = {"enc": name, "w": w, "h": h, "kbps": kbps, "fps": fps,
                  "걸린초": round(tm[-1] - tm[0], 2)}
             tsend(T_VINFO, json.dumps(d).encode("utf-8"))
+            pub["info"] = d
+            vid_share_push(pub, "info", d)
             log("TCP 화면 보냄", d)
 
         def ff_pump(f):
@@ -2257,6 +2461,19 @@ def vid_send(cfg, req):
             log("TCP 화면 오류", repr(e)[:160])
     finally:
         dead[0] = True
+        try:
+            with pub["lk"]:
+                pub["end"] = True
+                subs_ = list(pub["subs"])
+            if VID_PUB["p"] is pub:
+                VID_PUB["p"] = None
+            for sb_ in subs_:                              # 나눠 받던 곳들도 끝 — 바둑판이 잠시 뒤 다시 열면 그중 하나가 새로 찍는다
+                try:
+                    sb_["q"].put_nowait(None)
+                except Exception:
+                    pass
+        except NameError:                                  # pub 을 만들기 전에 끝남
+            pass
         try:
             if vu[0]:
                 log("UDP 화면 끝", vu[0].st)

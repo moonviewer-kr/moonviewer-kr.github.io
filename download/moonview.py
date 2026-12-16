@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.185"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.186"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -10435,6 +10435,28 @@ def run_view(cfg):
 
     def big_tick():
         if not big["win"]:
+            return
+        try:
+            mini = big["win"].state() == "iconic"
+        except Exception:
+            mini = False
+        if mini != big.get("mini", False):
+            big["mini"] = mini
+            if mini:                                       # 작업 표시줄로 내림 — 아무도 안 보는 화면은 받지 않는다. 게임 PC 는 보는 곳마다
+                big["vid_retry"] = 0.0                     # 따로 찍고 압축해서, 집에 내려 둔 큰 창이 회사에서 보는 화면까지 끊기게 했다 (12-16)
+                vid_stop()
+                big["vid_on"], big["req"] = False, 0
+                send_focus(big["aid"], 0)
+                log("큰 창 내림 — 화면 받기 멈춤", big.get("name", ""))
+            else:
+                log("큰 창 다시 — 화면 받기 이어감", big.get("name", ""))
+                with lock:
+                    a = next((x for x in st["agents"] if x["id"] == big["aid"]), None)
+                if a and a.get("online") and vid_ok(a) and not big.get("crop"):
+                    vid_start(a)
+                else:
+                    want_size(now=True)
+        if mini:
             return
         with lock:
             b, st["big"] = st["big"], None

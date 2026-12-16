@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.187"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.188"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -9686,7 +9686,26 @@ def run_view(cfg):
         # 화질이 떨어져도 렉은 안 됨 (12-15 사용자) — 평소 흔들림은 6~10ms 라 문턱을 낮게 잡는다
         dec_ = w8["dsum"] / w8["dn"] if w8.get("dn") else 0.0
         netb = w8["nmin"] > 0.06 or w8["nmax"] > 0.25      # 모든 장이 0.06초 넘게 늦음 = 길에 줄이 생김
-        locb = w8["lmin"] > 0.04 or w8["lmax"] > 0.20 or dec_ > 0.02   # 이 PC 가 풀기를 못 따라감 (약한 PC) — 한 장 풀기가 20ms 넘으면 쌓이기 전에 미리
+        # 이 PC 탓은 '모든 장이 줄에서 기다림'(진짜 못 따라감)일 때만 낮춘다 — 풀기 20ms 넘음·가끔 튀는 멈춤으로 낮췄더니
+        # 집 PC(게임 28개로 그래픽카드 바쁨)는 1600 으로 줄여도 풀기가 19~28ms 그대로라 흐려지기만 했다 (12-16 사용자 '갑자기 흐릿')
+        locb = w8["lmin"] > 0.04
+        if w8["lmax"] > 0.20 and now - abr["t_flush"] >= 3.0:   # 이 PC 에 쌓인 장은 버리고 새 키 장부터 — 쌓인 만큼 늦게 보이던 것을 바로 끊는다
+            abr["t_flush"] = now
+            keep, n_ = [], 0
+            while True:
+                try:
+                    it_ = iq.get_nowait()
+                except queue.Empty:
+                    break
+                if it_[0] == T_VID:
+                    n_ += 1
+                else:
+                    keep.append(it_)
+            for it_ in keep:
+                iq.put(it_)
+            stm["skip"] = True
+            vid_rate(stm, stm["rate"], key=1)
+            log("밀린 장 %d개 버리고 새 키 장부터" % n_)
         if netb or locb:
             abr["good"] = now
             if abr["lv"] < len(VID_LV) - 1 and now - abr["t_chg"] >= 1.0:
@@ -9697,24 +9716,7 @@ def run_view(cfg):
                 log("화질 낮춤 → 단계 %d" % abr["lv"], big.get("name", ""), "길 밀림 %.0f~%.0fms · 이 PC 밀림 %.0f~%.0fms · 풀기 %.0fms" % (
                     w8["nmin"] * 1000, w8["nmax"] * 1000, w8["lmin"] * 1000, w8["lmax"] * 1000, dec_ * 1000))
                 vid_rate(stm, stm["rate"])
-            if w8["lmax"] > 0.20 and now - abr["t_flush"] >= 3.0:   # 이 PC 에 쌓인 장은 버리고 새 키 장부터 — 쌓인 만큼 늦게 보이던 것을 바로 끊는다
-                abr["t_flush"] = now
-                keep, n_ = [], 0
-                while True:
-                    try:
-                        it_ = iq.get_nowait()
-                    except queue.Empty:
-                        break
-                    if it_[0] == T_VID:
-                        n_ += 1
-                    else:
-                        keep.append(it_)
-                for it_ in keep:
-                    iq.put(it_)
-                stm["skip"] = True
-                vid_rate(stm, stm["rate"], key=1)
-                log("밀린 장 %d개 버리고 새 키 장부터" % n_)
-        elif w8["nmax"] < 0.04 and w8["lmax"] < 0.03 and dec_ < 0.012:
+        elif w8["nmax"] < 0.04 and w8["lmax"] < 0.03:
             wt_ = abr.get("wait", 20)
             if abr["lv"] > 0 and now - abr["good"] >= wt_ and now - abr["t_chg"] >= wt_:
                 abr["lv"] -= 1

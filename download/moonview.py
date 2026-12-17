@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.190"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.191"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -4812,6 +4812,253 @@ def agent_logon_task():
         log("로그온 작업 등록 오류", repr(e)[:160])
 
 
+TRAY = {"on": False, "hwnd": 0}                            # 중계에 붙어 있는지 (알림 영역 아이콘 글)
+OFF_PATH = os.path.join(HERE, "moonview_off.json")        # 알림 영역 '종료' 로 끈 표시 — 다시 부팅하면 풀린다
+
+
+def boot_time():
+    import ctypes
+    k = ctypes.windll.kernel32
+    k.GetTickCount64.restype = ctypes.c_ulonglong
+    return time.time() - k.GetTickCount64() / 1000.0
+
+
+def agent_off_now():
+    """알림 영역 '종료' 로 끈 뒤면 True — 2분마다 깨우는 로그온 작업이 다시 켜지 않게. 다시 부팅하면 풀린다."""
+    try:
+        with open(OFF_PATH) as f:
+            b = float(json.load(f)["boot"])
+    except Exception:
+        return False
+    if abs(b - boot_time()) < 120:
+        return True
+    try:
+        os.remove(OFF_PATH)
+    except Exception:
+        pass
+    return False
+
+
+def agent_off_clear():
+    """바둑판·Client 바로가기를 직접 켜면 '종료' 를 풀고 수신을 다시 켠다."""
+    if not os.path.exists(OFF_PATH):
+        return
+    try:
+        os.remove(OFF_PATH)
+    except Exception:
+        return
+    import subprocess
+    pyw = sys.executable.replace("python.exe", "pythonw.exe")
+    subprocess.Popen([pyw, os.path.abspath(__file__), "agent"], cwd=HERE, creationflags=NOWIN)
+    log("종료 풀림 — 수신 다시 켬")
+
+
+def view_kill():
+    """이 PC 의 바둑판(view)을 끈다 → 끈 개수."""
+    import subprocess
+    ps = ("$n = 0; Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+          "Where-Object { $_.CommandLine -match 'moonview\\.py.? view(\\s|$)' } | "
+          "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $n++ }; $n")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, creationflags=NOWIN, timeout=60)
+        return int((r.stdout.decode("ascii", "ignore").strip().splitlines() or ["0"])[-1])
+    except Exception:
+        return 0
+
+
+def prio_restore():
+    """게임 클라 우선순위를 원래(보통)대로 — 수신을 끄기 전에."""
+    try:
+        with open(PRIO_PATH) as fp:
+            for pid in json.load(fp):
+                set_prio(int(pid), 0x20)
+        os.remove(PRIO_PATH)
+    except Exception:
+        pass
+
+
+def tray_reconnect():
+    """알림 영역 '재접속' — 수신을 새로 켜고(중계에 다시 붙음), 바둑판이 떠 있었으면 바둑판도 새로."""
+    import subprocess
+    log("알림 영역 — 재접속")
+    n = view_kill()
+    prio_restore()
+    pyw = sys.executable.replace("python.exe", "pythonw.exe")
+    me = os.path.abspath(__file__)
+    subprocess.Popen([pyw, me, "agent"], cwd=HERE, creationflags=NOWIN)   # 새 수신은 이 수신이 끝나길 기다렸다 켜짐 (agent_one)
+    if n:
+        subprocess.Popen([pyw, me, "view"], cwd=HERE, creationflags=NOWIN)
+    tray_del()
+    os._exit(0)
+
+
+def tray_quit():
+    """알림 영역 '종료' — 이 PC 의 문뷰(수신·바둑판)를 끈다. 다시 부팅하거나 바로가기로 켤 때까지 꺼져 있다. 중계는 그대로."""
+    import ctypes
+    if ctypes.windll.user32.MessageBoxW(TRAY["hwnd"], "이 PC 의 Moon Viewer 를 끌까요?\n\n다시 켜려면 PC 를 다시 켜거나 바탕화면의 Moon Viewer 를 누르세요.",
+                                        "Moon Viewer", 0x4 | 0x20 | 0x40000 | 0x10000) != 6:   # 예/아니요 · 물음표 · 맨 위 · 앞으로
+        return
+    log("알림 영역 — 종료")
+    try:
+        with open(OFF_PATH, "w") as f:
+            json.dump({"boot": boot_time(), "t": time.time()}, f)
+    except Exception as e:
+        log("종료 표시 쓰기 오류", repr(e))
+    view_kill()
+    prio_restore()
+    tray_del()
+    os._exit(0)
+
+
+TRAY_ACT = {1: tray_reconnect, 2: tray_quit}
+
+
+def tray_tip():
+    v = VERSION.split(".")[-1]
+    return ("Moon Viewer %s.%s — %s" % (v[:-2], v[-2:], "연결됨" if TRAY["on"] else "연결 끊김"))[:127]
+
+
+def tray_nid(hwnd, icon=None, tip=None):
+    import ctypes
+    from ctypes import wintypes
+
+    class NID(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND), ("uID", wintypes.UINT), ("uFlags", wintypes.UINT),
+                    ("uCallbackMessage", wintypes.UINT), ("hIcon", wintypes.HICON), ("szTip", wintypes.WCHAR * 128),
+                    ("dwState", wintypes.DWORD), ("dwStateMask", wintypes.DWORD), ("szInfo", wintypes.WCHAR * 256),
+                    ("uVersion", wintypes.UINT), ("szInfoTitle", wintypes.WCHAR * 64), ("dwInfoFlags", wintypes.DWORD),
+                    ("guidItem", ctypes.c_byte * 16), ("hBalloonIcon", wintypes.HICON)]
+    n = NID()
+    n.cbSize, n.hWnd, n.uID = ctypes.sizeof(NID), hwnd, 1
+    n.uFlags = 0
+    if icon is not None:
+        n.uFlags |= 0x1 | 0x2                              # NIF_MESSAGE | NIF_ICON
+        n.uCallbackMessage, n.hIcon = 0x8001, icon         # WM_APP+1
+    if tip is not None:
+        n.uFlags |= 0x4                                    # NIF_TIP
+        n.szTip = tip
+    return n
+
+
+def tray_del():
+    import ctypes
+    if TRAY["hwnd"]:
+        try:
+            ctypes.windll.shell32.Shell_NotifyIconW(2, ctypes.byref(tray_nid(TRAY["hwnd"])))   # NIM_DELETE
+        except Exception:
+            pass
+
+
+def tray_run():
+    """시계 옆 알림 영역(^ 칸)에 문뷰 아이콘 — 오른쪽(또는 왼쪽) 누르면 재접속 · 종료 (12-17 사용자: 강제로 끌 수 있게).
+    로그온 작업은 작업 표시줄보다 먼저 켜질 수 있어 5초마다 다시 올려 보고, 탐색기가 다시 켜지면(TaskbarCreated) 다시 올린다."""
+    import ctypes
+    from ctypes import wintypes
+    u, k, sh = ctypes.windll.user32, ctypes.windll.kernel32, ctypes.windll.shell32
+    LRES = ctypes.c_ssize_t
+    WNDPROC = ctypes.WINFUNCTYPE(LRES, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    u.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    u.DefWindowProcW.restype = LRES
+    u.CreateWindowExW.restype = wintypes.HWND
+    u.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int, ctypes.c_int,
+                                  ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+    u.LoadImageW.restype = wintypes.HANDLE
+    u.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    u.LoadIconW.restype = wintypes.HICON
+    u.LoadIconW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+    u.CreatePopupMenu.restype = wintypes.HMENU
+    u.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
+    u.TrackPopupMenu.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, ctypes.c_void_p]
+    u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    u.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
+    u.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
+    sh.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+    k.GetModuleHandleW.restype = wintypes.HMODULE
+    hinst = k.GetModuleHandleW(None)
+    sm = u.GetSystemMetrics(49)                            # SM_CXSMICON
+    icon = u.LoadImageW(None, ico_path(), 1, sm, sm, 0x10) or u.LoadIconW(None, ctypes.c_void_p(32512))   # 파일 · 없으면 기본
+    TB = u.RegisterWindowMessageW("TaskbarCreated")
+    st = {"added": False, "tip": "", "busy": False}
+
+    def add(hwnd):
+        tip = tray_tip()
+        ok = bool(sh.Shell_NotifyIconW(0, ctypes.byref(tray_nid(hwnd, icon, tip))))   # NIM_ADD
+        if not ok:                                         # 이미 있으면 (탐색기가 기억) 고치기
+            ok = bool(sh.Shell_NotifyIconW(1, ctypes.byref(tray_nid(hwnd, icon, tip))))
+        if ok and not st["added"]:
+            log("알림 영역 아이콘 올림")
+        st["added"], st["tip"] = ok, tip
+        return ok
+
+    def menu(hwnd):
+        if st["busy"]:
+            return
+        st["busy"] = True
+        try:
+            m = u.CreatePopupMenu()
+            u.AppendMenuW(m, 0x1, 0, tray_tip())               # MF_GRAYED — 상태 글
+            u.AppendMenuW(m, 0x800, 0, None)                 # MF_SEPARATOR
+            u.AppendMenuW(m, 0, 1, "재접속")
+            u.AppendMenuW(m, 0, 2, "종료")
+            pt = wintypes.POINT()
+            u.GetCursorPos(ctypes.byref(pt))
+            u.SetForegroundWindow(hwnd)                    # 이걸 해야 바깥을 누르면 메뉴가 닫힌다
+            c = u.TrackPopupMenu(m, 0x100 | 0x80 | 0x2, pt.x, pt.y, 0, hwnd, None)   # RETURNCMD · NONOTIFY · RIGHTBUTTON
+            u.PostMessageW(hwnd, 0, 0, 0)
+            u.DestroyMenu(m)
+            if c in TRAY_ACT:
+                TRAY_ACT[c]()
+        except Exception as e:
+            log("알림 영역 메뉴 오류", repr(e)[:160])
+        finally:
+            st["busy"] = False
+
+    def proc(hwnd, msg, wp, lp):
+        try:
+            if msg == 0x8001 and (lp & 0xFFFF) in (0x202, 0x205):   # 왼쪽·오른쪽 떼기
+                menu(hwnd)
+                return 0
+            if msg == 0x111 and (wp & 0xFFFF) in TRAY_ACT:          # WM_COMMAND (시험용)
+                TRAY_ACT[wp & 0xFFFF]()
+                return 0
+            if msg == 0x113:                                         # WM_TIMER — 못 올렸으면 다시 · 글 바뀌면 고치기
+                if not st["added"]:
+                    add(hwnd)
+                elif tray_tip() != st["tip"]:
+                    st["tip"] = tray_tip()
+                    sh.Shell_NotifyIconW(1, ctypes.byref(tray_nid(hwnd, None, st["tip"])))
+                return 0
+            if TB and msg == TB:                                     # 탐색기가 다시 켜짐
+                st["added"] = False
+                add(hwnd)
+                return 0
+        except Exception as e:
+            log("알림 영역 오류", repr(e)[:160])
+        return u.DefWindowProcW(hwnd, msg, wp, lp)
+
+    cb = WNDPROC(proc)
+    TRAY["cb"] = cb                                        # 콜백이 지워지지 않게
+
+    class WC(ctypes.Structure):
+        _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+                    ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON), ("hCursor", wintypes.HANDLE),
+                    ("hbrBackground", wintypes.HBRUSH), ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR)]
+    wc = WC()
+    wc.lpfnWndProc, wc.hInstance, wc.lpszClassName = cb, hinst, "MoonViewTray"
+    u.RegisterClassW(ctypes.byref(wc))
+    hwnd = u.CreateWindowExW(0, "MoonViewTray", "Moon Viewer", 0x80000000, 0, 0, 0, 0, None, None, hinst, None)   # WS_POPUP, 보이지 않음
+    if not hwnd:
+        log("알림 영역 창 만들기 실패", k.GetLastError())
+        return
+    TRAY["hwnd"] = hwnd
+    add(hwnd)
+    u.SetTimer(hwnd, 1, 5000, None)
+    msg = wintypes.MSG()
+    while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+        u.TranslateMessage(ctypes.byref(msg))
+        u.DispatchMessageW(ctypes.byref(msg))
+
+
 def hub_watch(cfg):
     """이 PC 가 중계면(시작 프로그램에 MoonViewHub) 중계가 꺼져 있을 때 다시 켠다 — 로그인할 때 한 번만 켜져서,
     꺼지면(12-16 23:10 오류 기록 없이) 22대가 모두 나간 채로 있었다."""
@@ -4852,6 +5099,8 @@ def run_agent(cfg):
     from PIL import ImageGrab
     if not acct_exposed(cfg):                              # 바둑판에서 뺀 PC · Manager 만 깐 PC — 화면 보내기를 켜지 않는다
         return
+    if not is_system() and agent_off_now():                # 알림 영역 '종료' 로 꺼 둠 (다시 부팅하면 풀림)
+        return
     if not agent_one():                                    # 2분마다 깨우는 로그온 작업 — 살아 있으면 조용히 끝
         return
     if is_system():
@@ -4862,6 +5111,7 @@ def run_agent(cfg):
         threading.Thread(target=lambda: (agent_logon_task(), guard_install(), check_lnk()), daemon=True).start()
         threading.Thread(target=frl_watch, daemon=True).start()
         threading.Thread(target=hub_watch, args=(cfg,), daemon=True).start()
+        threading.Thread(target=tray_run, daemon=True).start()   # 시계 옆 알림 영역 아이콘 (재접속 · 종료)
     try:
         SUN_QUIET[0] = sunshine_off(cfg)
         if SUN_QUIET[0].startswith(("PyAV", "다시")):        # 고화질을 쓰는 PC 만 알림 끄기 (꺼 둔 Sunshine 을 다시 켜지 않게)
@@ -4923,6 +5173,7 @@ def run_agent(cfg):
             s.settimeout(20)
             send_msg(s, T_HELLO, hello(cfg, "agent"))
             log("중계에 붙음", cfg["hub"], cfg["port"])
+            TRAY["on"] = True
             import queue
             slk = threading.Lock()                         # 파일 일꾼과 함께 쓰는 보내기 자물쇠
             focus = {"w": 0, "ev": threading.Event(), "alive": True, "crop": False, "rect": None,
@@ -5034,6 +5285,7 @@ def run_agent(cfg):
             raise ConnectionError("중계가 끊음")
         except Exception as e:
             log("중계와 끊김 — 5초 뒤 다시", repr(e))
+            TRAY["on"] = False
         finally:
             try:
                 game_prio(gp, False)                       # 끊기면 게임 클라 우선순위 원래대로
@@ -11177,6 +11429,8 @@ def main():
     if ROLE == "login":                                    # 설치 때 뜨는 로그인 창: login manager | login client
         run_login(cfg, args[1] if args[1:2] in (["manager"], ["client"]) else "manager")
         return
+    if ROLE in ("client", "view"):                         # 바로가기로 직접 켬 — 알림 영역 '종료' 로 꺼 둔 수신을 다시 켠다
+        agent_off_clear()
     if ROLE == "client":                                   # 바탕화면 'Moon Viewer Client': 번호·이름 바꾸기 / 다시 로그인
         if run_login(cfg, "client_edit"):
             restart_agent()

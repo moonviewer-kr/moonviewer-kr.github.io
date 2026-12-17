@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.193"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.194"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -1442,6 +1442,8 @@ def ff_never_add(enc):
 VU_H = struct.Struct("!2s8sBIHHB")      # 표시 'MV' · 열쇠 · 종류 · 장 번호 · 조각 번호 · 조각 수 · 키 장
 VU_CH = 1100                             # 조각 크기 — Tailscale 한 덩이(1280) 안에 들어가게
 VU_HELLO, VU_DATA, VU_NACK, VU_ACK, VU_IDR, VU_INP = 0, 1, 2, 3, 4, 5   # VU_INP: 바둑판 → 게임 PC 조작 (중계를 안 거치는 직통, 12-17)
+VU_FACK, VU_LAG = 6, 7      # FACK: 바둑판이 '이 번호 장까지 받음' · LAG: 게임 PC 가 '길이 밀려 장을 버리는 중' (바둑판 감도가 바로 내린다)
+VU_LAG_CAP = 0.25           # 보낸 장이 평소보다 이만큼 넘게 못 받은 채 밀리면 더 쌓지 않고 버린다 → 풀리면 키 장부터 (12-17 밀림 한도)
 
 
 # 화질 단계 (압축 양 배수, 최대 폭, 최대 장수) — 바둑판이 '밀린다'고 하면 내리고, 깨끗하면 한 칸씩 올린다 (12-15 약한 PC·약한 인터넷).
@@ -1494,6 +1496,8 @@ class VUSend:
         self.ok = self.on = self.dead = self.idr = False
         self.seq, self.ring = 0, collections.OrderedDict()
         self.st = {"nack": 0, "re": 0, "idr": 0}
+        self.tsent, self.acked, self.fack, self.drop = {}, -1, False, False   # 밀림 한도: 보낸 때 · 받았다고 한 번호 · 답을 주는 바둑판인가 · 버리는 중
+        self.base = [9.0, 9.0, 0.0]                        # 보내고 '받음'이 오기까지 평소 걸리는 시간 (최근 30~60초의 가장 짧은 것)
         threading.Thread(target=self._rx, daemon=True).start()
         threading.Thread(target=self._hello, daemon=True).start()
 
@@ -1556,16 +1560,57 @@ class VUSend:
                 self.st["idr"] += 1
             elif kind == VU_INP:
                 inp_udp(b[VU_H.size:])
+            elif kind == VU_FACK:
+                now = time.time()
+                with self.lock:
+                    self.fack = True
+                    t0 = self.tsent.get(seq)
+                    if seq > self.acked:
+                        self.acked = seq
+                    if t0:
+                        d = now - t0
+                        bs = self.base
+                        if now - bs[2] > 30:
+                            bs[0], bs[1], bs[2] = bs[1], d, now
+                        bs[1] = min(bs[1], d)
 
-    def send(self, data, key):
+    def lag(self, now=None):
+        """보내 놓고 아직 '받음'이 안 온 가장 옛 장이 평소보다 얼마나 밀렸나 (초). 답을 안 주는 옛 바둑판이면 0."""
+        if not self.fack or self.acked >= self.seq - 1:
+            return 0.0
+        t0 = self.tsent.get(self.acked + 1)
+        if not t0:
+            return 0.0
+        return max(0.0, (now or time.time()) - t0 - min(self.base[0], self.base[1], 1.0))
+
+    def send(self, data, key, cap=True):
+        """한 장 보내기. cap: 압축기가 바로 키 장을 만들 수 있는 길(PyAV)이면 밀림 한도를 쓴다 —
+        길이 밀려 '받음'이 VU_LAG_CAP 넘게 늦으면 더 쌓지 않고 버리고(쌓으면 그만큼 늦게 보일 뿐), 풀리면 키 장부터 다시 보낸다."""
+        if cap and self.fack:
+            lg = self.lag()
+            if not self.drop and lg > VU_LAG_CAP:
+                self.drop = True
+                self.st["lagn"] = self.st.get("lagn", 0) + 1
+                self._tx(self._pk(VU_LAG, self.seq))         # 바둑판 감도가 바로 한 칸 내리게
+            if self.drop:
+                if lg > VU_LAG_CAP / 2 or not key:         # 아직 밀림 · 풀렸으면 키 장을 청하고 그때까지 버림
+                    if lg <= VU_LAG_CAP / 2:
+                        self.idr = True
+                    self.st["skip"] = self.st.get("skip", 0) + 1
+                    return
+                self.drop = False
+        elif self.drop:
+            self.drop = False
         with self.lock:
             seq = self.seq
             self.seq += 1
             n = max(1, (len(data) + VU_CH - 1) // VU_CH)
             pk = [self._pk(VU_DATA, seq, j, n, key, data[j * VU_CH:(j + 1) * VU_CH]) for j in range(n)]
             self.ring[seq] = pk
+            self.tsent[seq] = time.time()
             while len(self.ring) > 120:
-                self.ring.popitem(last=False)
+                s0, _ = self.ring.popitem(last=False)
+                self.tsent.pop(s0, None)
         for p in pk:
             self._tx(p)
 
@@ -1592,7 +1637,8 @@ class VURecv:
         self.next, self.maxs, self.block, self.need_key = None, -1, None, 0.0
         self.got = self.dead = False
         self.last_rx, self.idr_t = 0.0, 0.0
-        self.st = {"nack": 0, "lost": 0, "pk": 0}
+        self.st = {"nack": 0, "lost": 0, "pk": 0, "lag": 0}
+        self.fack_s, self.fack_t = -1, 0.0                 # 마지막으로 '여기까지 받음'을 알린 번호 · 때
 
     def _pk(self, kind, seq=0, data=b""):
         return VU_H.pack(b"MV", self.tok, kind, seq, 0, 0, 0) + data
@@ -1647,6 +1693,8 @@ class VURecv:
                         self._tx(self._pk(VU_ACK))
                     elif kind == VU_ACK:
                         self.got = True
+                    elif kind == VU_LAG:                   # 게임 PC: 길이 밀려 장을 버리기 시작함
+                        self.st["lag"] += 1
                     elif kind == VU_DATA and n:
                         self.got = True
                         self.st["pk"] += 1
@@ -1714,6 +1762,10 @@ class VURecv:
                 self.st["nack"] += 1
             for s in [s for s in self.nt if s < self.next]:
                 self.nt.pop(s, None)
+            done_ = self.next - 1                          # 이 번호까지는 넘겼거나 버림 — 게임 PC 의 밀림 한도가 쓴다
+            if done_ > self.fack_s or (done_ >= 0 and now - self.fack_t > 0.2):   # 새로 받았으면 바로, 아니면 0.2초마다 (답이 빠져도 되게)
+                self.fack_s, self.fack_t = done_, now
+                self._tx(self._pk(VU_FACK, done_))
         for b in outs:
             self.out(b)
 
@@ -1962,8 +2014,9 @@ def vid_send(cfg, req):
             except Exception as e:
                 log("UDP 화면 시작 실패", repr(e)[:120])
 
-        def vsend(data):
-            """한 장 보내기 — UDP 길이 열렸으면 UDP 로 (처음 넘어갈 때 TCP 로 '여기부터 UDP' 표시), 아니면 TCP."""
+        def vsend(data, kf=True):
+            """한 장 보내기 — UDP 길이 열렸으면 UDP 로 (처음 넘어갈 때 TCP 로 '여기부터 UDP' 표시), 아니면 TCP.
+            kf: 이 압축기가 청하면 바로 키 장을 만드는가 (그래픽카드 직접 압축은 다시 켜야 해서 밀림 한도를 안 쓴다)."""
             vid_share_push(pub, "v", data)                 # 같은 화면을 보는 다른 바둑판들에도 이 한 벌을
             if pub["gone"]:
                 return
@@ -1974,7 +2027,7 @@ def vid_send(cfg, req):
                 if not v.on:
                     v.on = True
                     tsend(T_VINFO, json.dumps({"udp_on": v.seq}).encode("utf-8"))
-                v.send(data, h264_key(data))
+                v.send(data, h264_key(data), kf)
             else:
                 tsend(T_VID, data)
 
@@ -2127,7 +2180,7 @@ def vid_send(cfg, req):
                     time.sleep(0.5)
                     return
                 t2 = time.perf_counter()
-                vsend(it[1])
+                vsend(it[1], False)
                 w5["n"] += 1
                 tick(1, 0.0, time.perf_counter() - t2, "직접" if f.src != "dda0" else "직접·바뀐 장만")
 
@@ -2753,8 +2806,32 @@ def client_rect_under_cursor(hwnd=None):
     return hwnd, (x0, y0, w, h)
 
 
-def self_update(code):
-    """중계가 보낸 새 moonview.py 로 바꾸고 이 수신을 다시 켠다. 파일이 깨졌으면 아무것도 안 바꾼다."""
+UPD_WAIT = {"code": None, "t": 0.0, "th": None}
+UPD_WAIT_MAX = 1800         # 1:1 로 보는 중이면 업데이트를 미루는 가장 긴 시간 (초)
+
+
+def vid_watched():
+    """지금 누가 이 PC 를 1:1(빠르게)로 보고 있나 — 그동안 다시 켜면 보던 화면·조작이 끊긴다."""
+    p_ = VID_PUB["p"]
+    return bool(p_ and not p_["end"] and p_["ctl"]["rate"] >= 30)
+
+
+def upd_wait_loop():
+    """미뤄 둔 업데이트: 1:1 보기가 끝나고 5초 조용하면 (늦어도 30분 뒤) 바꾼다."""
+    calm = 0
+    while UPD_WAIT["code"]:
+        time.sleep(1)
+        calm = 0 if vid_watched() else calm + 1
+        if calm >= 5 or time.time() - UPD_WAIT["t"] > UPD_WAIT_MAX:
+            code, UPD_WAIT["code"] = UPD_WAIT["code"], None
+            log("미뤄 둔 업데이트 시작", "보기 끝남" if calm >= 5 else "30분 지남")
+            self_update(code, now=True)
+    UPD_WAIT["th"] = None
+
+
+def self_update(code, now=False):
+    """중계가 보낸 새 moonview.py 로 바꾸고 이 수신을 다시 켠다. 파일이 깨졌으면 아무것도 안 바꾼다.
+    누가 1:1 로 보고 있으면 그 보기가 끝날 때까지 미룬다 (보던 화면·조작이 업데이트로 끊기지 않게 — 12-17)."""
     import shutil, subprocess
     try:
         new = file_version(code)
@@ -2765,6 +2842,15 @@ def self_update(code):
         log("업데이트 거절 — 받은 파일이 이상함", repr(e))
         return
     if new == VERSION:
+        return
+    if not now and vid_watched():
+        if not UPD_WAIT["code"]:
+            UPD_WAIT["t"] = time.time()
+            log("업데이트 미룸 — 1:1 로 보는 중", VERSION, "→", new)
+        UPD_WAIT["code"] = code                            # 그사이 더 새 것이 오면 그것으로
+        if not UPD_WAIT["th"]:
+            UPD_WAIT["th"] = threading.Thread(target=upd_wait_loop, daemon=True)
+            UPD_WAIT["th"].start()
         return
     path = os.path.abspath(__file__)
     try:
@@ -6839,13 +6925,38 @@ def run_view(cfg):
         rows = [0]
         groups = {}
 
+        imgs = {}
+        try:
+            import tkinter.font as tkf
+            from PIL import Image as PImage, ImageDraw as PDraw, ImageTk as PTk
+            fnt = tkf.Font(root=d, family=F[0], size=F[1])
+        except Exception:
+            fnt = None
+
+        def rimg(w, h, col):
+            """둥근 단추 바탕 그림 (4배로 그려 줄여 가장자리를 매끈하게)."""
+            k = (w, h, col)
+            if k not in imgs:
+                S = 4
+                im = PImage.new("RGBA", (w * S, h * S), (0, 0, 0, 0))
+                PDraw.Draw(im).rounded_rectangle((0, 0, w * S - 1, h * S - 1), radius=min(h // 2, 9) * S, fill=col)
+                imgs[k] = PTk.PhotoImage(im.resize((w, h), PImage.LANCZOS), master=d)
+            return imgs[k]
+
         def pill(parent, text, cmd, on=False):
-            w = tk.Label(parent, text=text, bg=DK["on"] if on else DK["pill"], fg="#fff" if on else DK["fg"],
-                         font=F, padx=11, pady=5, cursor="hand2")
+            """둥근 단추 하나 — 고른 것은 파랑, 마우스를 올리면 조금 밝게."""
+            w = tk.Label(parent, text=text, bg=DK["bg"], fg="#fff" if on else DK["fg"], font=F, cursor="hand2", bd=0)
             w.on = on
+            if fnt is not None:
+                pw, ph = fnt.measure(text) + 24, fnt.metrics("linespace") + 12
+                w.paint = lambda col: w.configure(image=rimg(pw, ph, col), compound="center")
+            else:                                          # 그림을 못 쓰면 네모 단추
+                w.configure(padx=11, pady=5)
+                w.paint = lambda col: w.configure(bg=col)
+            w.paint(DK["on"] if on else DK["pill"])
             w.bind("<Button-1>", lambda e: cmd())
-            w.bind("<Enter>", lambda e: w.configure(bg=DK["on"] if w.on else DK["hov"]))
-            w.bind("<Leave>", lambda e: w.configure(bg=DK["on"] if w.on else DK["pill"]))
+            w.bind("<Enter>", lambda e: w.paint(DK["on"] if w.on else DK["hov"]))
+            w.bind("<Leave>", lambda e: w.paint(DK["on"] if w.on else DK["pill"]))
             w.pack(side="left", padx=(0, 6), pady=3)
             return w
 
@@ -6862,7 +6973,8 @@ def run_view(cfg):
             def pick(v):
                 for v_, w_ in ws.items():
                     w_.on = v_ == repr(v)
-                    w_.configure(bg=DK["on"] if w_.on else DK["pill"], fg="#fff" if w_.on else DK["fg"])
+                    w_.paint(DK["on"] if w_.on else DK["pill"])
+                    w_.configure(fg="#fff" if w_.on else DK["fg"])
                 setter(v)
             for v, t in opts:
                 ws[repr(v)] = pill(fr, t, lambda v=v: pick(v), repr(v) == repr(cur))
@@ -6956,7 +7068,7 @@ def run_view(cfg):
         tk.Label(box, text="누르면 바로 적용됩니다. 미리보기는 게임 PC 전부에, 영상·화질·크기·연결은 다음에 여는 화면부터.",
                  bg=DK["bg"], fg=DK["dim"], font=FS, anchor="w", wraplength=560, justify="left").grid(
             row=rows[0], column=0, columnspan=2, sticky="w", pady=(14, 0))
-        d.groups = groups                                  # 시험용
+        d.groups, d.imgs = groups, imgs                    # 시험용 · 둥근 단추 그림이 지워지지 않게
         d.protocol("WM_DELETE_WINDOW", lambda: (view.update(dlg=None), d.destroy()))
         d.bind("<Escape>", lambda e: (view.update(dlg=None), d.destroy()))
         if tab == "hot":
@@ -10172,9 +10284,9 @@ def run_view(cfg):
         locb = w8["lmin"] > 0.04
         vr_ = stm.get("vr")
         lost_ = 0
-        if vr_ is not None:                                # UDP 로 잃은 장 (다시 받기도 못 해 버린 것 — 화면이 잠깐 멈춘다)
-            lost_ = vr_.st["lost"] - stm.get("lost0", vr_.st["lost"])
-            stm["lost0"] = vr_.st["lost"]
+        if vr_ is not None:                                # UDP 로 잃은 장 (다시 받기도 못 해 버린 것 — 화면이 잠깐 멈춘다) · 게임 PC 가 길이 밀려 버리기 시작함
+            lost_ = vr_.st["lost"] - stm.get("lost0", vr_.st["lost"]) + vr_.st.get("lag", 0) - stm.get("lag0", vr_.st.get("lag", 0))
+            stm["lost0"], stm["lag0"] = vr_.st["lost"], vr_.st.get("lag", 0)
         mild = w8["nmax"] > 0.10 or lost_ > 0              # 길이 막히기 시작 (가끔 한 장 늦는 건 두 번 연달아일 때만)
         abr["mild"] = abr.get("mild", 0) + 1 if mild else 0
         if w8["lmax"] > 0.20 and now - abr["t_flush"] >= 3.0:   # 이 PC 에 쌓인 장은 버리고 새 키 장부터 — 쌓인 만큼 늦게 보이던 것을 바로 끊는다

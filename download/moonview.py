@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.194"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.195"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -1444,6 +1444,53 @@ VU_CH = 1100                             # 조각 크기 — Tailscale 한 덩�
 VU_HELLO, VU_DATA, VU_NACK, VU_ACK, VU_IDR, VU_INP = 0, 1, 2, 3, 4, 5   # VU_INP: 바둑판 → 게임 PC 조작 (중계를 안 거치는 직통, 12-17)
 VU_FACK, VU_LAG = 6, 7      # FACK: 바둑판이 '이 번호 장까지 받음' · LAG: 게임 PC 가 '길이 밀려 장을 버리는 중' (바둑판 감도가 바로 내린다)
 VU_LAG_CAP = 0.25           # 보낸 장이 평소보다 이만큼 넘게 못 받은 채 밀리면 더 쌓지 않고 버린다 → 풀리면 키 장부터 (12-17 밀림 한도)
+VU_FEC, VU_FEC_G = 8, 10    # 여분 조각 (12-17): 한 장의 조각 10개마다 XOR 여분 1개 — 하나 잃으면 다시 달라 하지 않고 바로 메운다 (왕복 한 번 멈춤 없앰)
+                            # 묶음은 엇갈리게(j % m) — 잇달아 m 개까지 잃어도 묶음마다 하나씩이라 다 메워진다. 옛 바둑판은 모르는 종류라 그냥 버린다
+
+
+def vu_xor(bufs, ln):
+    """같은 길이(ln)로 0 을 채운 조각들의 XOR."""
+    x = 0
+    for b in bufs:
+        x ^= int.from_bytes(b.ljust(ln, b"\0"), "big")
+    return x.to_bytes(ln, "big")
+
+
+def vu_fec_make(chunks):
+    """한 장의 조각들 → [(묶음 번호, 여분 내용)]. 여분 = 길이들의 XOR(2바이트) + 내용들의 XOR."""
+    n = len(chunks)
+    m = (n + VU_FEC_G - 1) // VU_FEC_G
+    out = []
+    for g in range(m):
+        grp = chunks[g::m]
+        ln, lx = max(len(c) for c in grp), 0
+        for c in grp:
+            lx ^= len(c)
+        out.append((g, struct.pack("!H", lx) + vu_xor(grp, ln)))
+    return out
+
+
+def vu_fec_fix(n, got, par):
+    """모인 조각(got: 번호→내용)과 여분(par: 묶음→내용)으로, 묶음마다 하나만 빠졌으면 메운다 → 메운 수."""
+    m = (n + VU_FEC_G - 1) // VU_FEC_G
+    fixed = 0
+    for g, pb in list(par.items()):
+        miss = [j for j in range(g, n, m) if j not in got]
+        if len(miss) != 1:
+            if not miss:
+                par.pop(g, None)
+            continue
+        others = [got[j] for j in range(g, n, m) if j != miss[0]]
+        lx = struct.unpack_from("!H", pb)[0]
+        for c in others:
+            lx ^= len(c)
+        body = pb[2:]
+        if lx > len(body):
+            continue
+        got[miss[0]] = vu_xor([body] + others, len(body))[:lx]
+        par.pop(g, None)
+        fixed += 1
+    return fixed
 
 
 # 화질 단계 (압축 양 배수, 최대 폭, 최대 장수) — 바둑판이 '밀린다'고 하면 내리고, 깨끗하면 한 칸씩 올린다 (12-15 약한 PC·약한 인터넷).
@@ -1495,7 +1542,7 @@ class VUSend:
         self.port = self.u.getsockname()[1]
         self.ok = self.on = self.dead = self.idr = False
         self.seq, self.ring = 0, collections.OrderedDict()
-        self.st = {"nack": 0, "re": 0, "idr": 0}
+        self.st = {"nack": 0, "re": 0, "idr": 0, "fec": 0}
         self.tsent, self.acked, self.fack, self.drop = {}, -1, False, False   # 밀림 한도: 보낸 때 · 받았다고 한 번호 · 답을 주는 바둑판인가 · 버리는 중
         self.base = [9.0, 9.0, 0.0]                        # 보내고 '받음'이 오기까지 평소 걸리는 시간 (최근 30~60초의 가장 짧은 것)
         threading.Thread(target=self._rx, daemon=True).start()
@@ -1605,13 +1652,16 @@ class VUSend:
             seq = self.seq
             self.seq += 1
             n = max(1, (len(data) + VU_CH - 1) // VU_CH)
-            pk = [self._pk(VU_DATA, seq, j, n, key, data[j * VU_CH:(j + 1) * VU_CH]) for j in range(n)]
+            ch = [data[j * VU_CH:(j + 1) * VU_CH] for j in range(n)]
+            pk = [self._pk(VU_DATA, seq, j, n, key, ch[j]) for j in range(n)]
+            fec = [self._pk(VU_FEC, seq, g, n, key, b) for g, b in vu_fec_make(ch)]   # 조각 뒤에 보낸다 (먼저 온 조각으로 바로 메우게)
+            self.st["fec"] += len(fec)
             self.ring[seq] = pk
             self.tsent[seq] = time.time()
             while len(self.ring) > 120:
                 s0, _ = self.ring.popitem(last=False)
                 self.tsent.pop(s0, None)
-        for p in pk:
+        for p in pk + fec:
             self._tx(p)
 
     def close(self):
@@ -1633,11 +1683,11 @@ class VURecv:
         self.u.connect((aip, 9))                           # 아직 상대 칸을 몰라 아무 데나 — 내 칸 번호·내 주소를 정하려고 (bind 안 함)
         self.ip, self.port = self.u.getsockname()[:2]
         self.lock = threading.Lock()
-        self.fr, self.nt = {}, {}                          # 장 번호 → [조각 수, {번호: 조각}, 키 장] · 마지막으로 다시 달라고 한 때
+        self.fr, self.nt = {}, {}                          # 장 번호 → [조각 수, {번호: 조각}, 키 장, {묶음: 여분}] · 마지막으로 다시 달라고 한 때
         self.next, self.maxs, self.block, self.need_key = None, -1, None, 0.0
         self.got = self.dead = False
         self.last_rx, self.idr_t = 0.0, 0.0
-        self.st = {"nack": 0, "lost": 0, "pk": 0, "lag": 0}
+        self.st = {"nack": 0, "lost": 0, "pk": 0, "lag": 0, "fec": 0}   # fec: 여분으로 메운 조각 수
         self.fack_s, self.fack_t = -1, 0.0                 # 마지막으로 '여기까지 받음'을 알린 번호 · 때
 
     def _pk(self, kind, seq=0, data=b""):
@@ -1695,15 +1745,21 @@ class VURecv:
                         self.got = True
                     elif kind == VU_LAG:                   # 게임 PC: 길이 밀려 장을 버리기 시작함
                         self.st["lag"] += 1
-                    elif kind == VU_DATA and n:
+                    elif kind in (VU_DATA, VU_FEC) and n:
                         self.got = True
                         self.st["pk"] += 1
                         with self.lock:
                             if self.next is None or seq >= self.next:
                                 f = self.fr.get(seq)
                                 if f is None:
-                                    f = self.fr[seq] = [n, {}, k]
-                                f[1][i] = b[VU_H.size:]
+                                    f = self.fr[seq] = [n, {}, k, {}]
+                                if len(f[1]) < f[0]:
+                                    if kind == VU_DATA:
+                                        f[1][i] = b[VU_H.size:]
+                                    else:
+                                        f[3][i] = b[VU_H.size:]
+                                    if f[3] and len(f[1]) < f[0]:
+                                        self.st["fec"] += vu_fec_fix(f[0], f[1], f[3])
                                 self.maxs = max(self.maxs, seq)
             try:
                 self._tend(now)

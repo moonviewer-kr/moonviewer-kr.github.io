@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.192"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.193"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -6815,45 +6815,177 @@ def run_view(cfg):
         log("고화질 화질 10000 → 15000")
     tap = ClickTap()
 
-    def settings_dialog(tab="hot"):
-        """[환경 설정] — 리모트티처럼: 단축키 · PC 배치 · 모니터링 화면. [적용] 을 누르면 바로 바뀐다."""
-        from tkinter import ttk, messagebox
+    DK = {"bg": "#1b1e24", "fg": "#e8eaed", "dim": "#9aa0a6", "pill": "#2b2f38", "on": "#3b82f6", "hov": "#363b46"}
+
+    def settings_dialog(tab=None):
+        """[설정] — 한 쪽짜리 어두운 창: 줄마다 이름 + 단추 (12-17 사용자 그림: '이런 스타일로 단순하게, 보기 쉽게').
+        단추를 누르면 바로 적용된다 (적용·취소 없음). 단축키 표는 [단축키 바꾸기…] 로 따로."""
+        from tkinter import messagebox
         if view.get("dlg"):
             try:
                 view["dlg"].destroy()
             except Exception:
                 pass
-        LB, F, FB = "#f3f3f3", ("맑은 고딕", 11), ("맑은 고딕", 11, "bold")
+        F, FB, FS = ("맑은 고딕", 10), ("맑은 고딕", 13, "bold"), ("맑은 고딕", 9)
         d = tk.Toplevel(root)
         view["dlg"] = d
-        d.title("환경 설정")
-        d.configure(bg=LB)
+        d.title("설정")
+        d.configure(bg=DK["bg"])
         d.transient(root)
         d.resizable(False, False)
-        left = tk.Frame(d, bg=LB, padx=10, pady=10)
-        left.pack(side="left", fill="y")
-        body = tk.Frame(d, bg="#fff", padx=18, pady=14, highlightthickness=1, highlightbackground="#ccc")
-        body.pack(side="left", fill="both", expand=True, padx=(0, 10), pady=10)
-        pages, btns = {}, {}
+        box = tk.Frame(d, bg=DK["bg"], padx=20, pady=16)
+        box.pack(fill="both", expand=True)
+        tk.Label(box, text="설정", bg=DK["bg"], fg=DK["fg"], font=FB).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        rows = [0]
+        groups = {}
 
-        def show(name):
-            for k, fr in pages.items():
-                fr.pack_forget()
-                btns[k].configure(bg="#7a7a7a" if k == name else "#fff", fg="#fff" if k == name else "#000")
-            pages[name].pack(fill="both", expand=True)
+        def pill(parent, text, cmd, on=False):
+            w = tk.Label(parent, text=text, bg=DK["on"] if on else DK["pill"], fg="#fff" if on else DK["fg"],
+                         font=F, padx=11, pady=5, cursor="hand2")
+            w.on = on
+            w.bind("<Button-1>", lambda e: cmd())
+            w.bind("<Enter>", lambda e: w.configure(bg=DK["on"] if w.on else DK["hov"]))
+            w.bind("<Leave>", lambda e: w.configure(bg=DK["on"] if w.on else DK["pill"]))
+            w.pack(side="left", padx=(0, 6), pady=3)
+            return w
 
-        for k, t in (("hot", "단축키"), ("layout", "PC 배치"), ("mon", "모니터링 화면"), ("cap", "캡처")):
-            btns[k] = tk.Button(left, text=t, font=FB, width=13, height=2, relief="flat", bg="#fff",
-                                command=lambda k=k: show(k))
-            btns[k].pack(pady=3)
-            pages[k] = tk.Frame(body, bg="#fff")
+        def row(name, key, opts, cur, setter, fmt=str):
+            """한 줄: 이름 + 단추들. opts = [(값, 글)] — 지금 값이 목록에 없으면 맨 뒤에 붙여 보여 준다 (fmt 로 글을 만듦)."""
+            rows[0] += 1
+            tk.Label(box, text=name, bg=DK["bg"], fg=DK["dim"], font=F, anchor="w").grid(row=rows[0], column=0, sticky="nw", padx=(0, 18), pady=(6, 0))
+            fr = tk.Frame(box, bg=DK["bg"])
+            fr.grid(row=rows[0], column=1, sticky="w")
+            if cur is not None and cur not in [v for v, _ in opts]:
+                opts = list(opts) + [(cur, fmt(cur))]
+            ws = {}
 
+            def pick(v):
+                for v_, w_ in ws.items():
+                    w_.on = v_ == repr(v)
+                    w_.configure(bg=DK["on"] if w_.on else DK["pill"], fg="#fff" if w_.on else DK["fg"])
+                setter(v)
+            for v, t in opts:
+                ws[repr(v)] = pill(fr, t, lambda v=v: pick(v), repr(v) == repr(cur))
+            groups[key] = (ws, pick)
+            return fr
+
+        def done(msg):
+            status.configure(text=msg)
+            hold[0] = time.time() + 5
+
+        def put(msg, **kv):
+            cfg.update(kv)
+            save_cfg_items(kv)
+            done(msg)
+
+        def set_cols(v):
+            put("한 줄에 %d개" % v, cols=v)
+            st["relayout"] = True
+
+        def set_ratio(v):
+            put("칸 비율 %d:%d" % tuple(v), ratio=list(v))
+            st["relayout"] = True
+
+        def set_mon(ms=None, q=None):
+            old = st.get("mon") or {}
+            m_ = {"ms": int(ms or old.get("ms") or 500), "q": int(q or old.get("q") or 55)}
+            if st["sock"]:
+                try:
+                    with slock:
+                        send_msg(st["sock"], T_MON, json.dumps(m_).encode("utf-8"))
+                    st["mon"] = m_
+                    done("미리보기 %s · 게임 PC 전부에 적용" % ("초당 %g장" % (1000 / m_["ms"]) if ms else "화질 %d%%" % m_["q"]))
+                except Exception:
+                    done("중계와 끊겨 있어 미리보기 설정을 못 보냈습니다")
+
+        def set_hot_off(v):
+            put("단축키 " + ("끔" if v else "켬"), hotkeys_off=v)
+            mk.set(hk, v)
+
+        mon = st.get("mon") or {}
+        row("한 줄에", "cols", [(n, "%d개" % n) for n in (3, 4, 5, 6, 7, 8, 10)], int(cfg.get("cols") or 6), set_cols, lambda v: "%d개" % v)
+        row("칸 비율", "ratio", [([16, 9], "16:9"), ([16, 10], "16:10"), ([4, 3], "4:3"), ([17, 12], "17:12")],
+            [int(x) for x in (cfg.get("ratio") or [16, 9])[:2]], set_ratio, lambda v: "%d:%d" % tuple(v))
+        row("미리보기", "mon_ms", [(1000, "초당 1장"), (500, "초당 2장"), (200, "초당 5장"), (100, "초당 10장")],
+            int(mon.get("ms") or 500), lambda v: set_mon(ms=v), lambda v: "초당 %g장" % round(1000 / v, 1))
+        row("미리보기 화질", "mon_q", [(35, "가볍게"), (55, "보통"), (75, "선명"), (90, "최고")],
+            int(mon.get("q") or 55), lambda v: set_mon(q=v), lambda v: "%d%%" % v)
+        row("영상", "vid_fps", [(60, "초당 60장"), (45, "초당 45장"), (30, "초당 30장")],
+            int(cfg.get("vid_fps") or 60), lambda v: put("영상 초당 %d장 — 다음에 여는 화면부터" % v, vid_fps=v), lambda v: "초당 %d장" % v)
+        row("화질", "vid_kbps", [(10000, "가볍게 (10Mbps)"), (15000, "보통 (15Mbps)"), (25000, "좋음 (25Mbps)"), (40000, "최고 (40Mbps)")],
+            int(cfg.get("vid_kbps") or 15000), lambda v: put("화질 %dMbps — 다음에 여는 화면부터" % (v // 1000), vid_kbps=v),
+            lambda v: "지금 (%gMbps)" % round(v / 1000, 1))
+        row("화면 크기", "vid_w", [(0, "원래 크기"), (1920, "1920"), (1600, "1600 (가장 빠르게)")],
+            int(cfg.get("vid_w") or 0), lambda v: put("화면 크기 %s — 다음에 여는 화면부터" % (v or "원래"), vid_w=v))
+        row("연결", "udp_vid", [(True, "PC 마다 직접"), (False, "허브 경유")],
+            cfg.get("udp_vid", True) is not False, lambda v: put("연결: " + ("PC 마다 직접" if v else "허브 경유") + " — 다음에 여는 화면부터", udp_vid=v))
+        fr = row("단축키", "hot_off", [(False, "켜기"), (True, "끄기")], bool(cfg.get("hotkeys_off")), set_hot_off)
+        pill(fr, "단축키 바꾸기…", lambda: hotkey_dialog())
+
+        rows[0] += 1                                       # 캡처 저장 위치
+        tk.Label(box, text="캡처 저장", bg=DK["bg"], fg=DK["dim"], font=F, anchor="w").grid(row=rows[0], column=0, sticky="nw", padx=(0, 18), pady=(6, 0))
+        cf = tk.Frame(box, bg=DK["bg"])
+        cf.grid(row=rows[0], column=1, sticky="w")
+        cap_l = tk.Label(cf, text=cap_dir(cfg), bg=DK["bg"], fg=DK["fg"], font=FS, anchor="w", wraplength=430, justify="left")
+        cap_l.pack(anchor="w", pady=(6, 2))
+        cb = tk.Frame(cf, bg=DK["bg"])
+        cb.pack(anchor="w")
+
+        def cap_set(p_):
+            cd_ = "" if p_ == cap_dir({}) else p_          # 처음 위치면 비워 둔다 (사진 폴더가 바뀌어도 따라가게)
+            put("캡처 저장 위치를 바꿨습니다", cap_dir=cd_)
+            cap_l.configure(text=cap_dir(cfg))
+
+        def cap_pick():
+            from tkinter import filedialog
+            p_ = filedialog.askdirectory(parent=d, title="캡처를 저장할 폴더", initialdir=cap_dir(cfg), mustexist=False)
+            if p_:
+                cap_set(os.path.normpath(p_))
+
+        def cap_open():
+            try:
+                os.makedirs(cap_dir(cfg), exist_ok=True)
+                os.startfile(cap_dir(cfg))
+            except Exception as ex:
+                messagebox.showwarning("캡처", "폴더를 열 수 없습니다: %s" % ex, parent=d)
+        pill(cb, "폴더 바꾸기…", cap_pick)
+        pill(cb, "폴더 열기", cap_open)
+        pill(cb, "처음 위치로", lambda: cap_set(cap_dir({})))
+
+        rows[0] += 1
+        tk.Label(box, text="누르면 바로 적용됩니다. 미리보기는 게임 PC 전부에, 영상·화질·크기·연결은 다음에 여는 화면부터.",
+                 bg=DK["bg"], fg=DK["dim"], font=FS, anchor="w", wraplength=560, justify="left").grid(
+            row=rows[0], column=0, columnspan=2, sticky="w", pady=(14, 0))
+        d.groups = groups                                  # 시험용
+        d.protocol("WM_DELETE_WINDOW", lambda: (view.update(dlg=None), d.destroy()))
+        d.bind("<Escape>", lambda e: (view.update(dlg=None), d.destroy()))
+        if tab == "hot":
+            hotkey_dialog()
+        else:
+            d.focus_force()
+        return d
+
+    def hotkey_dialog():
+        """단축키 표 — 줄을 두 번 누르면 키 바꾸기 · [적용] 을 누르면 바로 바뀐다."""
+        from tkinter import ttk
+        if view.get("hkdlg"):
+            try:
+                view["hkdlg"].destroy()
+            except Exception:
+                pass
+        F, FB = ("맑은 고딕", 11), ("맑은 고딕", 11, "bold")
+        d = tk.Toplevel(root)
+        view["hkdlg"] = d
+        d.title("단축키")
+        d.configure(bg="#fff")
+        d.transient(root)
+        d.resizable(False, False)
+        pg = tk.Frame(d, bg="#fff", padx=18, pady=14)
+        pg.pack(fill="both", expand=True)
         # ── 단축키 ──
         work = {a: {"k": list(v["k"]) if v["k"] else None, "use": v["use"]} for a, v in hk.items()}
         titles = {a: t for a, t, _ in HOTKEYS}
-        pg = pages["hot"]
-        tk.Label(pg, text="Keyboard & Mouse", bg="#fff", font=("맑은 고딕", 20)).pack(anchor="w")
-        tk.Frame(pg, bg="#000", height=2).pack(fill="x", pady=(4, 10))
+        tk.Label(pg, text="단축키", bg="#fff", font=("맑은 고딕", 16, "bold")).pack(anchor="w", pady=(0, 8))
         sty = ttk.Style(d)
         sty.configure("Hot.Treeview", font=F, rowheight=32)
         sty.configure("Hot.Treeview.Heading", font=FB, background="#1c1e4a", foreground="#000")
@@ -6922,10 +7054,8 @@ def run_view(cfg):
         tv.bind("<Button-1>", on_click)
         tv.bind("<Double-Button-1>", lambda e: grab(tv.identify_row(e.y)))
         d.bind("<KeyPress>", on_key)
-        off_var = tk.BooleanVar(value=bool(cfg.get("hotkeys_off")))
         row = tk.Frame(pg, bg="#fff")
         row.pack(fill="x", pady=(10, 0))
-        tk.Checkbutton(row, text="단축키 사용 안 함", variable=off_var, bg="#fff", font=F).pack(side="left")
         tk.Button(row, text="키값 초기화", font=F, command=reset_keys).pack(side="right", padx=3)
         tk.Button(row, text="키 지우기", font=F, command=clear_key).pack(side="right", padx=3)
         tk.Button(row, text="키 바꾸기", font=F, command=grab).pack(side="right", padx=3)
@@ -6934,178 +7064,25 @@ def run_view(cfg):
                  bg="#fff", fg="#1f4fd8", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(8, 0))
         fill()
 
-        # ── PC 배치 ──
-        pg = pages["layout"]
-        tk.Label(pg, text="PC 배치 설정", bg="#fff", font=("맑은 고딕", 20)).pack(anchor="w")
-        tk.Frame(pg, bg="#000", height=2).pack(fill="x", pady=(4, 14))
-        g1 = tk.LabelFrame(pg, text=" 한 행당 PC 수 ", bg="#fff", font=FB, padx=14, pady=12)
-        g1.pack(fill="x")
-        cols_var = tk.IntVar(value=int(cfg.get("cols") or 6))
-        r1 = tk.Frame(g1, bg="#fff")
-        r1.pack(anchor="w")
-        tk.Label(r1, text="한 행당", bg="#fff", font=F).pack(side="left")
-        tk.Spinbox(r1, from_=2, to=20, width=5, textvariable=cols_var, font=F, justify="right").pack(side="left", padx=6)
-        tk.Label(r1, text="개의 PC를 배치합니다.", bg="#fff", font=F).pack(side="left")
-        tk.Label(g1, text="※ 2 - 20 사이의 값만 입력 가능합니다.", bg="#fff", fg="#e02020", font=("맑은 고딕", 10)).pack(anchor="w", pady=(6, 0))
-        g2 = tk.LabelFrame(pg, text=" 화면 비율 ", bg="#fff", font=FB, padx=14, pady=12)
-        g2.pack(fill="x", pady=(14, 0))
-        rw, rh = (cfg.get("ratio") or [16, 9])[:2]
-        rw_var, rh_var = tk.IntVar(value=int(rw)), tk.IntVar(value=int(rh))
-        r2 = tk.Frame(g2, bg="#fff")
-        r2.pack(anchor="w")
-        tk.Label(r2, text="가로", bg="#fff", font=F).pack(side="left")
-        tk.Spinbox(r2, from_=1, to=9999, width=6, textvariable=rw_var, font=F, justify="right").pack(side="left", padx=6)
-        tk.Label(r2, text=":   세로", bg="#fff", font=F).pack(side="left")
-        tk.Spinbox(r2, from_=1, to=9999, width=6, textvariable=rh_var, font=F, justify="right").pack(side="left", padx=6)
-        r3 = tk.Frame(g2, bg="#fff")
-        r3.pack(anchor="w", pady=(10, 0))
-        tk.Label(r3, text="빠른 선택:", bg="#fff", font=F).pack(side="left")
-        for a_, b_ in ((16, 9), (16, 10), (4, 3), (17, 12)):
-            tk.Button(r3, text="%d:%d" % (a_, b_), font=F, command=lambda a_=a_, b_=b_: (rw_var.set(a_), rh_var.set(b_))
-                      ).pack(side="left", padx=3)
-        tk.Label(g2, text="※ 정수만 입력 가능합니다. 만약 4:2.95 비율을 원하시면 400 과 295 를 입력하시면 됩니다.",
-                 bg="#fff", fg="#1f4fd8", font=("맑은 고딕", 10)).pack(anchor="w", pady=(8, 0))
-        g5 = tk.LabelFrame(pg, text=" 1:1 고화질 화질 ", bg="#fff", font=FB, padx=14, pady=12)   # 12-12 사용자 요청: 7~12 고르기
-        g5.pack(fill="x", pady=(14, 0))
-        kb_var = tk.IntVar(value=min(40, max(5, round(int(cfg.get("vid_kbps") or 15000) / 1000))))
-        r7 = tk.Frame(g5, bg="#fff")
-        r7.pack(anchor="w")
-        tk.Label(r7, text="보내는 양", bg="#fff", font=F).pack(side="left")
-        tk.Spinbox(r7, from_=5, to=40, width=4, textvariable=kb_var, font=F, justify="right", state="readonly").pack(side="left", padx=6)
-        tk.Label(r7, text="Mb   (TCP 화면 · 처음 값 15, 리모트티는 약 20)", bg="#fff", font=F).pack(side="left")
-        vw_var = tk.IntVar(value=int(cfg.get("vid_w") or 0))   # 1:1 화면 크기 (12-14 사용자 '해상도를 줄이고 빠르게')
-        r8 = tk.Frame(g5, bg="#fff")
-        r8.pack(anchor="w", pady=(6, 0))
-        tk.Label(r8, text="1:1 화면 크기", bg="#fff", font=F).pack(side="left")
-        for v_, t_ in ((0, "원래 크기"), (1920, "1920"), (1760, "1760"), (1600, "1600 (가장 빠르게)")):
-            tk.Radiobutton(r8, text=t_, variable=vw_var, value=v_, bg="#fff", font=F, activebackground="#fff").pack(side="left", padx=(8, 0))
-        tk.Label(g5, text="※ TCP 화면은 조각이 빠지지 않아 멈춤·흐림이 없습니다. 높일수록 선명하고, 회선이 모자라면 조금 늦어집니다.\n"
-                          "※ 바꾼 화질은 PC 화면을 다음에 열 때부터 적용됩니다.",
-                 bg="#fff", fg="#1f4fd8", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(8, 0))
-
-        # ── 모니터링 화면 ──
-        pg = pages["mon"]
-        tk.Label(pg, text="모니터링 화면 설정", bg="#fff", font=("맑은 고딕", 20)).pack(anchor="w")
-        tk.Frame(pg, bg="#000", height=2).pack(fill="x", pady=(4, 14))
-        mon = st.get("mon") or {}
-        ms_var = tk.IntVar(value=int(mon.get("ms") or 500))
-        q_var = tk.IntVar(value=int(mon.get("q") or 55))        # 밀대
-        q_txt = tk.StringVar(value=str(q_var.get()))             # 숫자 칸 (비워도 오류 안 나게 따로 두고 맞춘다)
-
-        def q_from_txt(*_):
-            try:
-                v = int(q_txt.get())
-                if 10 <= v <= 100 and v != q_var.get():
-                    q_var.set(v)
-            except Exception:
-                pass
-        q_txt.trace_add("write", q_from_txt)
-        g3 = tk.LabelFrame(pg, text=" 새로고침 주기 설정 ", bg="#fff", font=FB, padx=14, pady=12)
-        g3.pack(fill="x")
-        r4 = tk.Frame(g3, bg="#fff")
-        r4.pack(anchor="w")
-        tk.Label(r4, text="새로고침 주기 :", bg="#fff", font=F).pack(side="left")
-        tk.Spinbox(r4, from_=50, to=5000, increment=50, width=6, textvariable=ms_var, font=F, justify="right").pack(side="left", padx=6)
-        tk.Label(r4, text="ms", bg="#fff", font=F).pack(side="left")
-        tk.Label(g3, text="새로고침 주기는 millisecond(밀리세컨드)로 표시됩니다.\n최소 50ms ~ 5000ms 까지 설정할 수 있습니다.",
-                 bg="#fff", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(8, 0))
-        tk.Label(g3, text="※ 0.1초 = 100ms, 0.5초 = 500ms, 1초 = 1000ms", bg="#fff", fg="#e02020",
-                 font=("맑은 고딕", 10)).pack(anchor="w")
-        g4 = tk.LabelFrame(pg, text=" 화면 화질 설정 ", bg="#fff", font=FB, padx=14, pady=12)
-        g4.pack(fill="x", pady=(14, 0))
-        tk.Label(g4, text="고화질일수록 새로고침 속도가 감소할 수 있습니다.", bg="#fff", fg="#1f4fd8",
-                 font=("맑은 고딕", 10)).pack()
-        tk.Scale(g4, from_=10, to=100, orient="horizontal", variable=q_var, length=460, showvalue=False,
-                 bg="#fff", highlightthickness=0, command=lambda v: q_txt.set(str(int(float(v))))).pack()
-        r5 = tk.Frame(g4, bg="#fff")
-        r5.pack(fill="x")
-        tk.Label(r5, text="저화질", bg="#fff", font=F).pack(side="left")
-        tk.Label(r5, text="고화질", bg="#fff", font=F).pack(side="right")
-        r6 = tk.Frame(r5, bg="#fff")
-        r6.pack()
-        tk.Label(r6, text="품질", bg="#fff", fg="#1f4fd8", font=F).pack(side="left")
-        tk.Spinbox(r6, from_=10, to=100, width=5, textvariable=q_txt, font=F, justify="right").pack(side="left", padx=6)
-        tk.Label(r6, text="%", bg="#fff", fg="#1f4fd8", font=F).pack(side="left")
-        tk.Label(pg, text="※ 게임 PC 전부에 바로 적용됩니다 (중계가 기억). 주기를 짧게·화질을 높게 할수록 인터넷과\n"
-                          "    게임 PC 부담이 커집니다. 처음 값: 500ms · 55%",
-                 bg="#fff", fg="#666", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(10, 0))
-
-        # ── 캡처 (12-14 사용자 '저장하는 곳을 고를 수 있게') ──
-        pg = pages["cap"]
-        tk.Label(pg, text="캡처 저장 위치", bg="#fff", font=("맑은 고딕", 20)).pack(anchor="w")
-        tk.Frame(pg, bg="#000", height=2).pack(fill="x", pady=(4, 14))
-        cap_var = tk.StringVar(value=cap_dir(cfg))
-        g5 = tk.LabelFrame(pg, text=" 1:1 창 📷 캡처 단추로 찍은 그림을 저장할 폴더 ", bg="#fff", font=FB, padx=14, pady=12)
-        g5.pack(fill="x")
-        tk.Entry(g5, textvariable=cap_var, font=F, width=52, state="readonly", readonlybackground="#f7f7f7").pack(anchor="w", fill="x")
-        r7 = tk.Frame(g5, bg="#fff")
-        r7.pack(anchor="w", pady=(10, 0))
-
-        def cap_pick():
-            from tkinter import filedialog
-            p_ = filedialog.askdirectory(parent=d, title="캡처를 저장할 폴더", initialdir=cap_var.get(), mustexist=False)
-            if p_:
-                cap_var.set(os.path.normpath(p_))
-
-        def cap_open():
-            try:
-                os.makedirs(cap_var.get(), exist_ok=True)
-                os.startfile(cap_var.get())
-            except Exception as ex:
-                messagebox.showwarning("캡처", "폴더를 열 수 없습니다: %s" % ex, parent=d)
-        tk.Button(r7, text="폴더 바꾸기…", font=F, width=13, command=cap_pick).pack(side="left")
-        tk.Button(r7, text="폴더 열기", font=F, width=10, command=cap_open).pack(side="left", padx=6)
-        tk.Button(r7, text="처음 위치로", font=F, width=10, command=lambda: cap_var.set(cap_dir({}))).pack(side="left")
-        tk.Label(pg, text="※ 파일 이름은 '번호_이름_날짜시각.png' 로 저장됩니다. 처음 위치: 사진 폴더 → Moon Viewer 캡처",
-                 bg="#fff", fg="#666", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(10, 0))
-
-        def num(var, lo, hi, name):
-            try:
-                v = int(str(var.get()).strip())
-            except Exception:
-                raise ValueError("%s 칸에는 숫자만 넣어 주세요" % name)
-            if not lo <= v <= hi:
-                raise ValueError("%s 는 %d ~ %d 사이만 됩니다" % (name, lo, hi))
-            return v
 
         def apply():
-            try:
-                cols = num(cols_var, 2, 20, "한 행당 PC 수")
-                rwv, rhv = num(rw_var, 1, 9999, "화면 비율 가로"), num(rh_var, 1, 9999, "화면 비율 세로")
-                ms, q = num(ms_var, 50, 5000, "새로고침 주기"), num(q_txt, 10, 100, "품질")
-            except ValueError as ex:
-                messagebox.showwarning("환경 설정", str(ex), parent=d)
-                return
             hk.clear()
             hk.update(work)
-            kbps = min(40, max(5, int(kb_var.get()))) * 1000
-            cd_ = "" if cap_var.get() == cap_dir({}) else cap_var.get()   # 처음 위치면 비워 둔다 (사진 폴더가 바뀌어도 따라가게)
-            cfg.update(hotkeys=work, hotkeys_off=off_var.get(), cols=cols, ratio=[rwv, rhv], vid_kbps=kbps, cap_dir=cd_,
-                       vid_w=vw_var.get())
-            save_cfg_items({"hotkeys": work, "hotkeys_off": off_var.get(), "cols": cols, "ratio": [rwv, rhv],
-                            "vid_kbps": kbps, "cap_dir": cd_, "vid_w": vw_var.get()})
-            mk.set(hk, off_var.get())
-            st["relayout"] = True
-            old = st.get("mon") or {}
-            if (ms, q) != (int(old.get("ms") or 500), int(old.get("q") or 55)) and st["sock"]:
-                try:
-                    with slock:
-                        send_msg(st["sock"], T_MON, json.dumps({"ms": ms, "q": q}).encode("utf-8"))
-                    st["mon"] = {"ms": ms, "q": q}
-                except Exception:
-                    pass
-            view["dlg"] = None
+            cfg.update(hotkeys=work)
+            save_cfg_items({"hotkeys": work})
+            mk.set(hk, bool(cfg.get("hotkeys_off")))
+            view["hkdlg"] = None
             d.destroy()
-            status.configure(text="환경 설정을 적용했습니다")
+            status.configure(text="단축키를 바꿨습니다")
             hold[0] = time.time() + 5
 
-        bot = tk.Frame(body, bg="#fff")
+        bot = tk.Frame(pg, bg="#fff")
         bot.pack(side="bottom", fill="x", pady=(14, 0))
-        tk.Button(bot, text="취소", font=F, width=10, command=lambda: (view.update(dlg=None), d.destroy())).pack(side="right", padx=4)
+        tk.Button(bot, text="취소", font=F, width=10, command=lambda: (view.update(hkdlg=None), d.destroy())).pack(side="right", padx=4)
         tk.Button(bot, text="적용", font=FB, width=10, command=apply).pack(side="right", padx=4)
-        d.protocol("WM_DELETE_WINDOW", lambda: (view.update(dlg=None), d.destroy()))
-        show(tab)
+        d.protocol("WM_DELETE_WINDOW", lambda: (view.update(hkdlg=None), d.destroy()))
         d.focus_force()
+        return d
 
     def warm_stop_quiet():
         try:
@@ -7164,8 +7141,8 @@ def run_view(cfg):
 
     tk.Button(bar, text="⬆ 모두 업데이트", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
               padx=10, command=update_all).pack(side="right", padx=4, pady=2)
-    tk.Button(bar, text="⚙ 환경 설정", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
-              padx=10, command=lambda: settings_dialog("hot")).pack(side="right", padx=4, pady=2)
+    tk.Button(bar, text="⚙ 설정", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
+              padx=10, command=lambda: settings_dialog()).pack(side="right", padx=4, pady=2)
     tk.Label(bar, text="버전 " + ver_disp(VERSION), font=("맑은 고딕", 10), bg=bar.cget("bg"),
              fg="#9aa0a6").pack(side="right", padx=(4, 0), pady=2)   # 환경 설정 왼쪽에 버전 끝자리 (최신인지 보기 쉽게)
     status.pack(side="left", fill="x", expand=True)
@@ -7173,10 +7150,8 @@ def run_view(cfg):
     # ── 위 메뉴 (리모트티처럼) ──
     menubar = tk.Menu(root)
     m_opt = tk.Menu(menubar, tearoff=0)
-    m_opt.add_command(label="환경 설정 (단축키)…", command=lambda: settings_dialog("hot"))
-    m_opt.add_command(label="PC 배치 설정…", command=lambda: settings_dialog("layout"))
-    m_opt.add_command(label="모니터링 화면 설정…", command=lambda: settings_dialog("mon"))
-    m_opt.add_command(label="캡처 저장 위치…", command=lambda: settings_dialog("cap"))
+    m_opt.add_command(label="설정…", command=lambda: settings_dialog())
+    m_opt.add_command(label="단축키…", command=lambda: hotkey_dialog())
     m_opt.add_command(label="번호 정리 (1번부터 겹침 없이)…", command=lambda: renumber_all())
     menubar.add_cascade(label="옵션", menu=m_opt)
     m_view = tk.Menu(menubar, tearoff=0)

@@ -81,8 +81,8 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.196"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
-AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
+VERSION = "20261210.197"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+AGENT_VER = "20261210.197"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
 
@@ -2825,7 +2825,7 @@ def agent_reader(s, focus):
 
 def crop_input(ev, rect):
     """클라 하나만 보는 중이면, 큰 창에서의 위치(그 클라 안 비율)를 화면 전체 비율로 바꾼다."""
-    if rect and "x" in ev and "y" in ev:
+    if rect and "x" in ev and "y" in ev and not ev.get("abs"):
         ev["x"] = rect[0] + float(ev["x"]) * rect[2]
         ev["y"] = rect[1] + float(ev["y"]) * rect[3]
     return ev
@@ -3027,6 +3027,8 @@ def run_inp():
                 ev = json.loads(c.recv_bytes(4096))
                 if isinstance(ev, dict) and ev.get("t") in ("d", "u", "w", "r", "k", "m"):   # 마우스·키만 (복사 글·나가기는 수신이)
                     do_input(ev)
+                elif isinstance(ev, dict) and ev.get("t") == "gamequit":   # 수신이 못 끈(권한 높은) 리니지M 클라
+                    do_input(ev)
         except (EOFError, OSError):
             pass
         except Exception as e:
@@ -3041,12 +3043,51 @@ def run_inp():
             time.sleep(1)
 
 
+def game_quit():
+    """리니지M 클라를 모두 끈다 (자리 단추 '리니지M 종료', 12-17). (끈 수, 못 끈 수)."""
+    import ctypes
+    k = ctypes.WinDLL("kernel32")                          # 따로 불러서 — 다른 곳의 restype 설정과 안 섞이게
+    k.OpenProcess.restype = ctypes.c_void_p
+    k.TerminateProcess.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+    k.CloseHandle.argtypes = (ctypes.c_void_p,)
+    ok = bad = 0
+    for pid, n in proc_names().items():
+        if n != "lineagem.exe":
+            continue
+        h = k.OpenProcess(0x0001, False, pid)              # PROCESS_TERMINATE
+        if h and k.TerminateProcess(h, 1):
+            ok += 1
+        else:
+            bad += 1
+        if h:
+            k.CloseHandle(h)
+    return ok, bad
+
+
+def agent_cmd(t):
+    """자리 단추의 PC 명령 (바둑판이 확인을 받고 보낸다): reboot = 컴퓨터 재시작, gamequit = 리니지M 클라 모두 끄기."""
+    import subprocess
+    try:
+        if t == "reboot":
+            log("컴퓨터 재시작 — 바둑판 자리 단추 (10초 뒤)")
+            subprocess.Popen(["shutdown", "/r", "/f", "/t", "10", "/c", "Moon Viewer 에서 재시작합니다"], creationflags=NOWIN)
+        elif t == "gamequit":
+            ok, bad = game_quit()
+            log("리니지M 종료 — 바둑판 자리 단추", "끔 %d개" % ok, "못 끔 %d개" % bad if bad else "",
+                "(SYSTEM 도우미에게 넘김)" if bad and not IS_SYS[0] and inp_send({"t": "gamequit"}) else "")
+    except Exception as e:
+        log("자리 단추 명령 실패", t, repr(e)[:120])
+
+
 def do_input(ev):
     """보는 쪽이 큰 창에서 한 조작을 이 PC 에서 그대로 한다. x·y 는 화면 비율(0~1) — 주 모니터 기준."""
     if ev.get("t") == "leave":
         threading.Thread(target=agent_leave, daemon=True).start()
         return
     t = ev.get("t")
+    if t in ("reboot", "gamequit"):                        # 자리 단추의 PC 명령 — 누르기가 아니다
+        threading.Thread(target=agent_cmd, args=(t,), daemon=True).start()
+        return
     if t == "clip":                                        # 바둑판 PC 의 클립보드 → 이 PC (붙여넣기 전에)
         agent_clip_in(ev)
         return
@@ -5872,6 +5913,63 @@ class MoonKeys:
             pass
 
 
+SPOT_N, SPOT_GAP_MIN, SPOT_GAP_MAX = 10, 0.3, 5.0     # 자리 단추 칸 수 · 자리 사이 기다림(초) 한도
+SPOT_CMD_VER = "20261210.197"                         # 게임 PC 가 재시작·리니지M 종료 명령을 아는 버전
+
+
+SPOT_CMD = {"reboot": "재시작", "gamequit": "리니지M 종료"}   # 누르기가 아닌 칸 — 게임 PC 가 명령으로 한다
+
+
+def spot_norm(raw):
+    """moonview.json 의 자리 단추 10칸 — 누르기 칸 {name, steps:[[x, y, 단추, 앞 자리와의 초], ...]},
+    명령 칸 {name, cmd: reboot|gamequit}, 빈칸 None. 처음(저장 없음)엔 1 재시작 · 2 리니지M 종료. 망가진 칸은 빈칸으로."""
+    if raw is None:
+        raw = [{"name": SPOT_CMD["reboot"], "cmd": "reboot"}, {"name": SPOT_CMD["gamequit"], "cmd": "gamequit"}]
+    out = []
+    for s in (raw if isinstance(raw, list) else [])[:SPOT_N]:
+        try:
+            if s.get("cmd") in SPOT_CMD:
+                out.append({"name": str(s.get("name") or SPOT_CMD[s["cmd"]])[:20], "cmd": s["cmd"]})
+                continue
+            steps = [[round(min(1.0, max(0.0, float(x))), 5), round(min(1.0, max(0.0, float(y))), 5),
+                      int(b) if int(b) in (1, 2, 3) else 1, round(min(SPOT_GAP_MAX, max(0.0, float(g))), 2)]
+                     for x, y, b, g in s["steps"]]
+            out.append({"name": str(s.get("name") or "")[:20], "steps": steps} if steps else None)
+        except Exception:
+            out.append(None)
+    return out + [None] * (SPOT_N - len(out))
+
+
+def spot_move(lst, src, dst):
+    """끌어 놓기 — src 칸을 dst 자리로 옮기고 사이 칸들은 한 칸씩 민다 (새 목록)."""
+    lst = list(lst)
+    if src != dst and 0 <= src < len(lst) and 0 <= dst < len(lst):
+        lst.insert(dst, lst.pop(src))
+    return lst
+
+
+def spot_rec_add(rec, x, y, b, now):
+    """등록 중 큰 창에서 누른 자리 하나 — 앞 자리와 걸린 시간을 함께 (0.3~5초로 맞춤, 첫 자리는 0)."""
+    gap = min(SPOT_GAP_MAX, max(SPOT_GAP_MIN, now - rec["t"])) if rec["steps"] else 0.0
+    rec["steps"].append([round(min(1.0, max(0.0, x)), 5), round(min(1.0, max(0.0, y)), 5), b if b in (1, 2, 3) else 1, round(gap, 2)])
+    rec["t"] = now
+
+
+def spot_play(steps, targets, send, sleep=time.sleep):
+    """자리 단추 실행 — 자리마다 (앞 자리와의 시간만큼 기다린 뒤) 고른 PC 모두에 같은 비율 자리로 누름·뗌. 누른 횟수를 돌려준다."""
+    n = 0
+    for x, y, b, gap in steps:
+        if gap:
+            sleep(gap)
+        for tid in targets:
+            send(tid, {"t": "d", "b": b, "x": x, "y": y, "abs": 1})
+        sleep(0.06)
+        for tid in targets:
+            send(tid, {"t": "u", "b": b, "x": x, "y": y, "abs": 1})
+            n += 1
+    return n
+
+
 def save_cfg_items(items):
     """moonview.json 에 이 값들만 얹어 저장 (다른 값은 그대로)."""
     try:
@@ -7433,6 +7531,10 @@ def run_view(cfg):
             B("■ 복사 클릭 끄기 (%d대 켜짐)" % nf, "#ef4444", copy_toggle, True).pack(side="left", padx=2, pady=3)
         else:
             B("▶ 복사 클릭 시작", "#16a34a", copy_start, True).pack(side="left", padx=2, pady=3)
+        try:
+            spot_paint()                                   # 자리 단추 띠의 '대상 몇 대' 도 (처음 그릴 땐 아직 없음)
+        except NameError:
+            pass
 
     def copy_all():
         with lock:
@@ -7532,6 +7634,233 @@ def run_view(cfg):
         if src != copy["main_id"]:                         # 메인으로 고른 PC 의 고화질 창에서 누른 것만 따라 누른다
             return
         copy_send(src, t, b, (x - ox) / vw, (y - oy) / vh)
+
+    # ── 자리 단추 (12-17 사용자): 위 [자리 단추] 로 접고 펴는 10칸 띠.
+    #    · 빈칸을 누르고 큰 창에서 누를 자리를 차례로 누르면(실제로도 눌림) 그 자리들이 그 칸에 등록 → 누르면 고른 PC 들이 같은 화면 비율 자리를 순서대로 동시에
+    #    · 명령 칸: 재시작(컴퓨터 다시 켜기)·리니지M 종료(클라 모두 끄기) — 처음엔 1·2번에
+    #    · 칸을 끌어 다른 칸에 놓으면 자리가 바뀐다 · 오른쪽 클릭 = 새로 등록·이름 바꾸기·명령 넣기·지우기
+    #    대상 = '따라 누르기'로 고른 PC, 아무것도 안 골랐으면 켜진 PC 모두 (집 메인 PC·이 PC 는 빼고 — 복사 클릭과 같은 규칙) ──
+    spot = {"list": spot_norm(cfg.get("spots")), "open": bool(cfg.get("spot_open")), "rec": None, "busy": False,
+            "btns": [], "drag": None}
+    spot_fr = tk.Frame(root, bg="#232428")
+    spot_tg = tk.Button(tabbar, font=("맑은 고딕", 10, "bold"), relief="flat", padx=12, fg="#fff")
+    spot_tg.pack(side="right", padx=2, pady=3)
+    SPOT_BG = {"reboot": "#991b1b", "gamequit": "#9a3412"}
+
+    def spot_targets():
+        ids = copy_targets()
+        if ids:
+            return ids, "따라 누르기로 고른 PC"
+        with lock:
+            return [a["id"] for a in st["agents"] if a["online"] and not copy_skip(a)], "켜진 PC 모두"
+
+    def spot_save():
+        save_cfg_items({"spots": spot["list"]})
+
+    def spot_look(i):
+        """칸 i 의 (글, 바탕색, 글색, 굵게)."""
+        rec, s_ = spot["rec"], spot["list"][i]
+        if rec and rec["i"] == i:
+            return "● 등록 중 %d개 · 끝내기" % len(rec["steps"]), "#ef4444", "#fff", True
+        if s_ and s_.get("cmd"):
+            return "%d %s" % (i + 1, s_["name"]), SPOT_BG[s_["cmd"]], "#fff", True
+        if s_:
+            return "%d %s" % (i + 1, s_["name"] or "단추"), "#3a3d44", "#fff", True
+        return "%d ＋" % (i + 1), "#2b2d31", "#777", False
+
+    def spot_paint():
+        spot_tg.configure(text="자리 단추 " + ("▴" if spot["open"] else "▾"), bg="#ff6a00" if spot["open"] else "#3a3d44",
+                          command=spot_fold)
+        if not spot["open"]:
+            spot_fr.pack_forget()
+            return
+        if not spot_fr.winfo_manager():
+            spot_fr.pack(side="top", fill="x", after=tabbar)
+        for w in spot_fr.winfo_children():
+            w.destroy()
+        ids, how = spot_targets()
+        tk.Label(spot_fr, text="%s %d대" % (how, len(ids)), bg="#232428", fg="#9aa0a6",
+                 font=("맑은 고딕", 9), padx=8).pack(side="left")
+        spot["btns"] = []
+        for i in range(SPOT_N):
+            t, bg, fg, bold = spot_look(i)
+            b = tk.Label(spot_fr, text=t, font=("맑은 고딕", 10, "bold" if bold else "normal"), bg=bg, fg=fg,
+                         padx=10, pady=3, cursor="hand2")     # Label: 누르기·끌기를 직접 받는다 (Button 은 끌다 놓으면 눌림으로 친다)
+            b.bind("<ButtonPress-1>", lambda e, k=i: spot_press(e, k))
+            b.bind("<B1-Motion>", spot_drag)
+            b.bind("<ButtonRelease-1>", spot_release)
+            b.bind("<Button-3>", lambda e, k=i: spot_menu(e, k))
+            b.pack(side="left", padx=2, pady=3)
+            spot["btns"].append(b)
+
+    def spot_fold():
+        spot["open"] = not spot["open"]
+        save_cfg_items({"spot_open": spot["open"]})
+        spot_paint()
+
+    def spot_say(t, sec=4):
+        status.configure(text=t)
+        hold[0] = time.time() + sec
+
+    def spot_at(e):
+        """마우스 아래 칸 번호 (없으면 None)."""
+        w = root.winfo_containing(e.x_root, e.y_root)
+        return next((i for i, b in enumerate(spot["btns"]) if b is w), None)
+
+    def spot_press(e, i):
+        spot["drag"] = {"src": i, "x": e.x_root, "y": e.y_root, "on": False, "dst": i}
+
+    def spot_drag(e):
+        d = spot["drag"]
+        if not d or spot["rec"] or spot["busy"]:
+            return
+        if not d["on"] and abs(e.x_root - d["x"]) + abs(e.y_root - d["y"]) < 8:
+            return
+        d["on"] = True
+        j = spot_at(e)
+        d["dst"] = d["src"] if j is None else j
+        for k, b in enumerate(spot["btns"]):                # 집은 칸은 주황 테두리, 놓을 칸은 주황
+            t, bg, fg, _ = spot_look(k)
+            b.configure(bg="#ff6a00" if k == d["dst"] and k != d["src"] else bg, fg=fg,
+                        relief="solid" if k == d["src"] else "flat", bd=1 if k == d["src"] else 0)
+        spot_fr.configure(cursor="fleur")
+
+    def spot_release(e):
+        d, spot["drag"] = spot["drag"], None
+        spot_fr.configure(cursor="")
+        if not d:
+            return
+        if d["on"]:
+            if d["dst"] != d["src"]:
+                spot["list"] = spot_move(spot["list"], d["src"], d["dst"])
+                spot_save()
+                log("자리 단추 옮김", d["src"] + 1, "→", d["dst"] + 1)
+                spot_say("%d번 칸을 %d번 자리로 옮겼습니다" % (d["src"] + 1, d["dst"] + 1))
+            spot_paint()
+        elif spot_at(e) == d["src"]:                       # 끌지 않고 그 칸에서 뗌 = 누름
+            spot_click(d["src"])
+
+    def spot_rec_start(i):
+        from tkinter import messagebox
+        if spot["busy"] or spot["rec"]:
+            return
+        if not big["win"]:
+            messagebox.showinfo("자리 단추", "먼저 누를 PC 하나를 크게 띄우세요 (바둑판 칸을 누르면 큰 창이 열립니다).\n"
+                                "그 다음 이 칸을 누르고, 큰 창에서 누를 자리를 차례로 누른 뒤 이 칸을 다시 누르면 등록됩니다.", parent=root)
+            return
+        old = spot["list"][i]
+        spot["rec"] = {"i": i, "steps": [], "t": 0.0, "name": old["name"] if old and not old.get("cmd") else ""}
+        spot_say("등록 중 — 큰 창에서 누를 자리를 차례로 누르세요 (실제로도 눌립니다). 다 했으면 빨간 칸을 다시 누르세요.", 30)
+        spot_paint()
+
+    def spot_rec_end():
+        from tkinter import simpledialog
+        rec, spot["rec"] = spot["rec"], None
+        if not rec["steps"]:
+            spot_say("등록 취소 — 큰 창에서 누른 자리가 없습니다")
+            spot_paint()
+            return
+        nm = simpledialog.askstring("자리 단추", "단추 이름 (예: 용의던전)", initialvalue=rec["name"] or "단추 %d" % (rec["i"] + 1), parent=root)
+        if nm is None:
+            spot_say("등록 취소")
+        else:
+            spot["list"][rec["i"]] = {"name": nm.strip()[:20], "steps": rec["steps"]}
+            spot_save()
+            log("자리 단추 등록", rec["i"] + 1, nm, rec["steps"])
+            spot_say("'%s' 등록됨 — 자리 %d개" % (nm.strip(), len(rec["steps"])))
+        spot_paint()
+
+    def spot_click(i):
+        rec = spot["rec"]
+        if rec:
+            if rec["i"] == i:
+                spot_rec_end()
+            else:
+                spot_say("먼저 빨간 칸(등록 중)을 눌러 등록을 끝내세요")
+            return
+        if spot["list"][i]:
+            spot_run(i)
+        else:
+            spot_rec_start(i)
+
+    def spot_run(i):
+        from tkinter import messagebox
+        if spot["busy"]:
+            spot_say("앞 단추를 누르는 중입니다")
+            return
+        s_ = spot["list"][i]
+        ids, how = spot_targets()
+        if not ids:
+            messagebox.showinfo("자리 단추", "누를 PC 가 없습니다 (켜진 PC 가 없거나 집 메인 PC·이 PC 뿐입니다).", parent=root)
+            return
+        with lock:
+            ag_ = {a["id"]: a for a in st["agents"]}
+        names = ", ".join(ag_[k]["name"] if k in ag_ else k for k in ids[:8]) + (" 외 %d대" % (len(ids) - 8) if len(ids) > 8 else "")
+        cmd = s_.get("cmd")
+        if cmd:
+            old = [k for k in ids if k in ag_ and ver_tuple(ag_[k].get("ver")) < ver_tuple(SPOT_CMD_VER)]
+            warn = {"reboot": "컴퓨터를 다시 켭니다 — 켜져 있는 게임도 모두 꺼집니다.\n자동 로그인이 안 된 PC 는 로그인 화면에서 멈춥니다.",
+                    "gamequit": "그 PC 들의 리니지M 클라를 모두 끕니다."}[cmd]
+            q = "'%s' — %d대\n(%s: %s)\n\n%s" % (s_["name"], len(ids), how, names, warn)
+            if old:
+                q += "\n\n옛 버전 %d대는 이 명령을 모릅니다 (업데이트하면 됨)." % len(old)
+            if not messagebox.askyesno("자리 단추", q, icon="warning", default="no", parent=root):
+                return
+            for k in ids:
+                send_ev(k, {"t": cmd})
+            log("자리 단추 명령", i + 1, cmd, len(ids), "대", how)
+            spot_say("'%s' 보냄 (%d대)" % (s_["name"], len(ids)), 6)
+            return
+        secs = sum(g for _, _, _, g in s_["steps"])
+        if not messagebox.askyesno("자리 단추", "'%s' 를 %d대에서 동시에 누를까요?\n(%s: %s)\n\n자리 %d개 · 약 %.0f초" % (
+                s_["name"], len(ids), how, names, len(s_["steps"]), secs), parent=root):
+            return
+        spot["busy"] = True
+        log("자리 단추 누름", i + 1, s_["name"], len(ids), "대", how)
+        spot_say("'%s' 누르는 중… (%d대)" % (s_["name"], len(ids)), 60)
+
+        def go():
+            try:
+                spot_play(s_["steps"], ids, send_ev)
+            finally:
+                spot["busy"] = False
+                root.after(0, lambda: spot_say("'%s' 다 눌렀습니다 (%d대)" % (s_["name"], len(ids))))
+        threading.Thread(target=go, daemon=True).start()
+
+    def spot_menu(e, i):
+        from tkinter import simpledialog, messagebox
+        if spot["rec"] or spot["busy"]:
+            return
+        s_ = spot["list"][i]
+        m = tk.Menu(root, tearoff=0)
+
+        def rename():
+            nm = simpledialog.askstring("자리 단추", "단추 이름", initialvalue=s_["name"], parent=root)
+            if nm is not None and nm.strip():
+                s_["name"] = nm.strip()[:20]
+                spot_save()
+                spot_paint()
+
+        def put(cmd):
+            spot["list"][i] = {"name": SPOT_CMD[cmd], "cmd": cmd}
+            spot_save()
+            spot_paint()
+
+        def clear():
+            if messagebox.askyesno("자리 단추", "%d번 '%s' 칸을 비울까요?" % (i + 1, s_["name"]), parent=root):
+                spot["list"][i] = None
+                spot_save()
+                spot_paint()
+        m.add_command(label="누를 자리 새로 등록", command=lambda: spot_rec_start(i))
+        m.add_command(label="재시작 넣기", command=lambda: put("reboot"))
+        m.add_command(label="리니지M 종료 넣기", command=lambda: put("gamequit"))
+        if s_:
+            m.add_separator()
+            m.add_command(label="이름 바꾸기", command=rename)
+            m.add_command(label="비우기", command=clear)
+        m.tk_popup(e.x_root, e.y_root)
+
+    spot_paint()
 
     # ── 메인 리스트: PC 마다 CPU·램·남은 용량·해상도·켜진 시간 ──
     from tkinter import ttk
@@ -10703,6 +11032,10 @@ def run_view(cfg):
                 "버림(넘기는 중)" if ev["t"] == "d" and time.time() < vid.get("hold", 0.0) else "")
         if ev.get("t") in ("d", "w") and time.time() < vid.get("hold", 0.0):   # 넘기는 중 — 화면은 아직 앞 PC 라 누르기는 버림
             return
+        r_ = spot["rec"]
+        if r_ is not None and big["win"] and ev.get("t") == "d" and "x" in ev and not big.get("crop"):   # [자리 단추] 등록 중 — 누른 자리 기억
+            spot_rec_add(r_, float(ev["x"]), float(ev["y"]), int(ev.get("b") or 1), time.time())
+            root.after(0, spot_paint)
         s = st["sock"]
         if big["win"] and big["ctl"]:                      # 중계가 끊겨도 직통 길로는 간다
             ev["id"] = big["aid"]

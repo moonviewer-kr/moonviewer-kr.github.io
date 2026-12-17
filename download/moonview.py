@@ -81,7 +81,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.191"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.192"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.115"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -1441,10 +1441,30 @@ def ff_never_add(enc):
 # 소켓은 bind 하지 않고 connect 만 한다 — 상대에게 먼저 보내 놓아야 방화벽이 답을 들여보내고, 방화벽 허락 창도 안 뜬다.
 VU_H = struct.Struct("!2s8sBIHHB")      # 표시 'MV' · 열쇠 · 종류 · 장 번호 · 조각 번호 · 조각 수 · 키 장
 VU_CH = 1100                             # 조각 크기 — Tailscale 한 덩이(1280) 안에 들어가게
-VU_HELLO, VU_DATA, VU_NACK, VU_ACK, VU_IDR = 0, 1, 2, 3, 4
+VU_HELLO, VU_DATA, VU_NACK, VU_ACK, VU_IDR, VU_INP = 0, 1, 2, 3, 4, 5   # VU_INP: 바둑판 → 게임 PC 조작 (중계를 안 거치는 직통, 12-17)
 
 
-VID_LV = [(1.0, 0, 60), (0.6, 0, 60), (0.4, 1920, 30), (0.25, 1600, 20)]   # 화질 단계 (압축 양 배수, 최대 폭, 최대 장수) — 바둑판이 '밀린다'고 하면 한 단계씩 내린다 (12-15 약한 PC·약한 인터넷)
+# 화질 단계 (압축 양 배수, 최대 폭, 최대 장수) — 바둑판이 '밀린다'고 하면 내리고, 깨끗하면 한 칸씩 올린다 (12-15 약한 PC·약한 인터넷).
+# 12-17 감도: 4단계(1.0→0.6 한 번에 뚝)를 9단계로 잘게 — 0~5 는 압축 양만 조금씩 (압축기 그대로, 키 장 없이 바로 바뀜) · 6~8 은 크기·장수까지.
+VID_LV = [(1.0, 0, 60), (0.85, 0, 60), (0.72, 0, 60), (0.6, 0, 60), (0.5, 0, 60), (0.42, 0, 60),
+          (0.4, 1920, 30), (0.32, 1920, 30), (0.25, 1600, 20)]
+VID_LV_OLD = [0, 3, 6, 8]                                  # 옛 4단계 번호(lv) → 새 단계 — 옛 바둑판이 보낸 것
+VID_LV_SMALL = 6                                           # 크기를 1920 으로 줄이는 첫 단계 (게임 PC 가 압축을 못 따라갈 때 스스로)
+
+
+def lv_msg(d):
+    """바둑판이 보낸 화질 단계 — 새 바둑판은 lv2(9단계), 옛 바둑판은 lv(4단계)."""
+    try:
+        if "lv2" in d:
+            return max(0, min(len(VID_LV) - 1, int(d.get("lv2") or 0)))
+        return VID_LV_OLD[max(0, min(3, int(d.get("lv") or 0)))]
+    except Exception:
+        return 0
+
+
+def lv_old(lv):
+    """새 단계 → 옛 4단계 (옛 게임 PC 에 보낼 때)."""
+    return 0 if lv <= 0 else 1 if lv < 6 else 2 if lv < 8 else 3
 VID_TS = b"MVts"                                           # 장 끝에 붙이는 '보낸 때' 표시 (바둑판이 길에서 밀린 시간을 잰다)
 
 
@@ -1497,6 +1517,11 @@ class VUSend:
 
     def _rx(self):
         self.u.settimeout(1)
+        try:                                               # 조작도 이 길로 온다 — 게임보다 먼저
+            import ctypes
+            ctypes.windll.kernel32.SetThreadPriority(ctypes.windll.kernel32.GetCurrentThread(), 2)
+        except Exception:
+            pass
         while not self.dead:
             try:
                 b = self.u.recv(65536)
@@ -1529,6 +1554,8 @@ class VUSend:
             elif kind == VU_IDR:
                 self.idr = True
                 self.st["idr"] += 1
+            elif kind == VU_INP:
+                inp_udp(b[VU_H.size:])
 
     def send(self, data, key):
         with self.lock:
@@ -1587,6 +1614,10 @@ class VURecv:
         while not self.got and not self.dead and time.time() - t0 < 6:
             self._tx(self._pk(VU_HELLO))
             time.sleep(0.1)
+
+    def send_inp(self, body):
+        """조작 하나를 게임 PC 로 직통 (같은 것이 중계로도 간다 — 먼저 닿은 것만 쓰인다)."""
+        self._tx(self._pk(VU_INP, 0, body))
 
     def start_at(self, seq):
         """TCP 로 'UDP 시작' 표시가 옴 — 이 번호부터 UDP 로 온 장을 넘긴다 (그 앞 장들은 TCP 로 이미 넘어감)."""
@@ -1781,8 +1812,8 @@ def vid_sub(cfg, req):
                     sb["rate"] = max(1, min(fps, int(d.get("fps") or fps)))
                     if d.get("ab"):
                         ab[0] = True
-                    if "lv" in d:
-                        sb["lv"] = max(0, min(len(VID_LV) - 1, int(d.get("lv") or 0)))
+                    if "lv" in d or "lv2" in d:
+                        sb["lv"] = lv_msg(d)
                     if d.get("key"):
                         want_key()
                     vid_share_eff(pub)
@@ -1975,8 +2006,8 @@ def vid_send(cfg, req):
                         ctl["rate_own"] = r_
                         if d.get("ab"):
                             ctl["ab"] = True
-                        if "lv" in d:
-                            lv_ = max(0, min(len(VID_LV) - 1, int(d.get("lv") or 0)))
+                        if "lv" in d or "lv2" in d:
+                            lv_ = lv_msg(d)
                             if lv_ != ctl["lv_own"]:
                                 log("화질 단계", ctl["lv_own"], "→", lv_, "(바둑판이 밀린다고 함)" if lv_ > ctl["lv_own"] else "(여유 생김)")
                                 ctl["lv_own"] = lv_
@@ -2041,8 +2072,9 @@ def vid_send(cfg, req):
                     st5["UDP"] = dict(vu[0].st)
                 if INLAG["n"]:                             # 조작이 이 PC 에서 밀렸나 — 늦음 = 가장 빨리 온 조작보다 얼마나 늦게 처리됐나
                     st5["조작"] = {"수": INLAG["n"], "늦음최대ms": round(INLAG["max"]), "건너뜀": INLAG["drop"],
-                                  "처리최대ms": round(INLAG["slow"], 1)}
-                    INLAG.update(n=0, max=0.0, drop=0, slow=0.0)
+                                  "처리최대ms": round(INLAG["slow"], 1), "직통먼저": INLAG.get("udp", 0), "중계먼저": INLAG.get("tcp", 0),
+                                  "순서기다림": INLAG.get("hold", 0)}
+                    INLAG.update(n=0, max=0.0, drop=0, slow=0.0, udp=0, tcp=0, hold=0)
                 tsend(T_VINFO, json.dumps({"stat": st5}).encode("utf-8"))
                 vid_share_push(pub, "stat", st5)
                 sk.update(t=time.time(), cap=0, enc=0, enc_s=0.0, send_s=0.0)
@@ -2388,11 +2420,11 @@ def vid_send(cfg, req):
                         if time.time() - me_["t"] >= 2.0:
                             avg_ = me_["s"] / me_["n"]
                             gap_ = 1.0 / min(float(fps), float(VID_LV[max(ctl["lv"], ctl["lv_me"])][2]), 30.0 if enc.name == "libx264" else float(fps))
-                            if avg_ > gap_ * 0.6 and ctl["lv_me"] < 2:   # 크기를 줄여야 압축이 가벼워진다 — 바로 1920 단계로
-                                ctl["lv_me"] = 2
+                            if avg_ > gap_ * 0.6 and ctl["lv_me"] < VID_LV_SMALL:   # 크기를 줄여야 압축이 가벼워진다 — 바로 1920 단계로
+                                ctl["lv_me"] = VID_LV_SMALL
                                 me_["ok"] = time.time()
                                 me_["dn"] = me_.get("dn", 0) + 1   # 줄인 횟수 — 여러 번이면 원래 크기로 돌아가기까지 더 오래 기다린다
-                                log("이 PC 가 압축을 못 따라감 (장당 %.0fms) — 스스로 단계 2 (1920)" % (avg_ * 1000))
+                                log("이 PC 가 압축을 못 따라감 (장당 %.0fms) — 스스로 단계 %d (1920)" % (avg_ * 1000, VID_LV_SMALL))
                             elif avg_ < gap_ * 0.12 and ctl["lv_me"] > 0:   # 줄인 크기에서 아주 여유 있을 때만 원래 크기로 (오락가락 않게)
                                 if time.time() - me_["ok"] >= min(600, 20 * 2 ** (me_.get("dn", 1) - 1)):
                                     ctl["lv_me"] = 0
@@ -2521,6 +2553,100 @@ def inlag_note(ev):
     w["max"] = max(w["max"], d - min(w["b0"], w["b1"]))
 
 
+AG_FOCUS = [None]                                          # 지금 중계에 붙은 수신의 상태 (UDP 로 온 조작이 쓴다)
+INQ = {"lk": threading.Lock(), "b": {}}                    # 바둑판별 조작 번호 — 같은 조작이 UDP 직통·중계 두 길로 온다
+INQ_HOLD = 0.25                                            # 앞 누름·뗌이 안 왔으면 이만큼만 기다렸다 그냥 누른다
+
+
+def inp_do(ev, focus):
+    t1 = time.perf_counter()
+    try:
+        do_input(crop_input(ev, focus.get("rect")))
+    except Exception as e:
+        log("조작 실패", repr(e))
+    INLAG["slow"] = max(INLAG["slow"], (time.perf_counter() - t1) * 1000)
+    focus["ev"].set()                                      # 누른 결과를 바로 찍어 보낸다
+
+
+def inp_take(ev, focus, via):
+    """조작 하나. 바둑판(1.92~)은 같은 조작을 UDP 직통과 중계 두 길로 보낸다 — 먼저 온 것만 누르고 늦게 온 것은 버린다
+    (12-17: 중계를 거치면 0.1~0.3초 늦는 때가 잦았다). 이동은 최신만, 누름·뗌·키·휠은 보낸 순서대로 (앞 것이 0.25초 안 오면 그냥)."""
+    q, bid = ev.get("q"), ev.get("bid")
+    if not isinstance(q, int) or not bid:                  # 옛 바둑판 — 중계로만 온다
+        inlag_note(ev)
+        inp_do(ev, focus)
+        return
+    import collections
+    with INQ["lk"]:
+        b = INQ["b"].get(bid)
+        if b is None:
+            if len(INQ["b"]) > 16:
+                INQ["b"].clear()
+            b = INQ["b"][bid] = {"done": set(), "dq": collections.deque(), "mq": -1, "ord": None, "hold": {}}
+        if q in b["done"]:
+            INLAG["dup"] = INLAG.get("dup", 0) + 1
+            return
+        b["done"].add(q)
+        b["dq"].append(q)
+        while len(b["dq"]) > 4096:
+            b["done"].discard(b["dq"].popleft())
+        INLAG[via] = INLAG.get(via, 0) + 1                 # 어느 길이 먼저 닿았나
+        inlag_note(ev)
+        if ev.get("t") == "m":
+            if q > b["mq"]:
+                b["mq"] = q
+                inp_do(ev, focus)
+            else:
+                INLAG["drop"] += 1
+            return
+        pd = ev.get("pd")
+        if b["ord"] is not None and q < b["ord"] and (ev.get("t") in ("d", "w") or ev.get("t") == "k" and ev.get("d")):
+            INLAG["drop"] += 1                             # 뒤 조작(뗌 등)을 이미 눌렀는데 이제 온 누름 — 누르면 눌린 채로 남는다, 버림
+            return
+        if b["ord"] is None or not isinstance(pd, int) or pd <= b["ord"]:
+            inp_do(ev, focus)
+            b["ord"] = q if b["ord"] is None else max(b["ord"], q)
+            inp_release(b, focus, False)
+            return
+        b["hold"][q] = (ev, time.time())
+        INLAG["hold"] = INLAG.get("hold", 0) + 1
+    threading.Timer(INQ_HOLD + 0.02, inp_flush, args=(bid, focus)).start()
+
+
+def inp_release(b, focus, force):
+    """기다리던 누름·뗌 중 이제 차례가 된 것 (force: 너무 오래 기다린 것도) — 번호 순서대로."""
+    while b["hold"]:
+        now = time.time()
+        q = min(b["hold"])
+        ev, t0 = b["hold"][q]
+        if ev.get("pd", -1) <= b["ord"] or (force and now - t0 >= INQ_HOLD):
+            b["hold"].pop(q)
+            inp_do(ev, focus)
+            b["ord"] = max(b["ord"], q)
+            continue
+        break
+
+
+def inp_flush(bid, focus):
+    with INQ["lk"]:
+        b = INQ["b"].get(bid)
+        if b:
+            inp_release(b, focus, True)
+
+
+def inp_udp(body):
+    """UDP 직통으로 온 조작 (화면을 받는 바둑판이 보냄 — 그 화면 연결의 열쇠가 맞는 것만 여기 온다)."""
+    f = AG_FOCUS[0]
+    if not f or not f.get("alive"):
+        return
+    try:
+        ev = json.loads(body.decode("utf-8"))
+    except Exception:
+        return
+    if isinstance(ev, dict) and ev.get("t") in ("d", "u", "w", "r", "k", "m"):
+        inp_take(ev, f, "udp")
+
+
 def agent_reader(s, focus):
     """중계가 보내는 "크게 보내줘(폭)/그만(0)" 을 듣는다."""
     buf = b""
@@ -2578,17 +2704,10 @@ def agent_reader(s, focus):
                     ev = evs.get(i)
                     if not isinstance(ev, dict):
                         continue
-                    inlag_note(ev)
                     if ev.get("t") == "m" and i < last_pos:   # 뒤에 더 새 위치가 벌써 와 있다 — 밀린 이동은 건너뛰고 최신 자리로 (누름·뗌은 하나도 안 버림)
                         INLAG["drop"] += 1
                         continue
-                    t1 = time.perf_counter()
-                    try:
-                        do_input(crop_input(ev, focus.get("rect")))
-                    except Exception as e:
-                        log("조작 실패", repr(e))
-                    INLAG["slow"] = max(INLAG["slow"], (time.perf_counter() - t1) * 1000)
-                    focus["ev"].set()                      # 누른 결과를 바로 찍어 보낸다
+                    inp_take(ev, focus, "tcp")
     except Exception:
         pass
     focus["alive"] = False
@@ -5178,6 +5297,7 @@ def run_agent(cfg):
             slk = threading.Lock()                         # 파일 일꾼과 함께 쓰는 보내기 자물쇠
             focus = {"w": 0, "ev": threading.Event(), "alive": True, "crop": False, "rect": None,
                      "fq": queue.Queue(), "cfg": cfg}
+            AG_FOCUS[0] = focus                            # UDP 직통으로 온 조작이 쓴다
             threading.Thread(target=agent_reader, args=(s, focus), daemon=True).start()
             threading.Thread(target=agent_files, args=(s, focus, slk, focus["fq"]), daemon=True).start()
 
@@ -10056,7 +10176,7 @@ def run_view(cfg):
         if sk:
             try:
                 with stm.get("wl") or threading.Lock():
-                    send_msg(sk, T_VID, json.dumps(dict({"fps": r, "ab": 1, "lv": abr["lv"]}, **more)).encode("utf-8"))
+                    send_msg(sk, T_VID, json.dumps(dict({"fps": r, "ab": 1, "lv": lv_old(abr["lv"]), "lv2": abr["lv"]}, **more)).encode("utf-8"))
             except Exception:
                 pass
 
@@ -10064,7 +10184,9 @@ def run_view(cfg):
     abr = {"lv": 0, "t_chg": 0.0, "good": time.time(), "t_flush": 0.0}
 
     def abr_eval(stm, w8, iq):
-        """1초마다: 장이 길에서 밀리나(보낸 때 → 받은 때) · 이 PC 에서 밀리나(받은 때 → 풀 때). 밀리면 한 단계 낮추고, 20초 내내 깨끗하면 한 단계 올린다."""
+        """1초마다 감도 조절 (12-17 새로): 장이 길에서 밀리나(보낸 때 → 받은 때) · UDP 로 장을 잃었나 · 이 PC 에서 밀리나(받은 때 → 풀 때).
+        크게 밀리면 두 칸, 조금 밀리기 시작하면(두 번 연달아) 한 칸 내린다 — 렉이 커지기 전에. 깨끗하면 8초마다 한 칸 올리고,
+        올리자마자 또 밀리면 다음엔 두 배 오래 기다린다 (오락가락하며 렉 나지 않게). 한 칸은 압축 양 10~15% 라 눈에 잘 안 띈다."""
         import queue
         now = time.time()
         # 화질이 떨어져도 렉은 안 됨 (12-15 사용자) — 평소 흔들림은 6~10ms 라 문턱을 낮게 잡는다
@@ -10073,6 +10195,13 @@ def run_view(cfg):
         # 이 PC 탓은 '모든 장이 줄에서 기다림'(진짜 못 따라감)일 때만 낮춘다 — 풀기 20ms 넘음·가끔 튀는 멈춤으로 낮췄더니
         # 집 PC(게임 28개로 그래픽카드 바쁨)는 1600 으로 줄여도 풀기가 19~28ms 그대로라 흐려지기만 했다 (12-16 사용자 '갑자기 흐릿')
         locb = w8["lmin"] > 0.04
+        vr_ = stm.get("vr")
+        lost_ = 0
+        if vr_ is not None:                                # UDP 로 잃은 장 (다시 받기도 못 해 버린 것 — 화면이 잠깐 멈춘다)
+            lost_ = vr_.st["lost"] - stm.get("lost0", vr_.st["lost"])
+            stm["lost0"] = vr_.st["lost"]
+        mild = w8["nmax"] > 0.10 or lost_ > 0              # 길이 막히기 시작 (가끔 한 장 늦는 건 두 번 연달아일 때만)
+        abr["mild"] = abr.get("mild", 0) + 1 if mild else 0
         if w8["lmax"] > 0.20 and now - abr["t_flush"] >= 3.0:   # 이 PC 에 쌓인 장은 버리고 새 키 장부터 — 쌓인 만큼 늦게 보이던 것을 바로 끊는다
             abr["t_flush"] = now
             keep, n_ = [], 0
@@ -10090,23 +10219,26 @@ def run_view(cfg):
             stm["skip"] = True
             vid_rate(stm, stm["rate"], key=1)
             log("밀린 장 %d개 버리고 새 키 장부터" % n_)
-        if netb or locb:
+        if netb or locb or abr["mild"] >= 2 or lost_ > 0:
             abr["good"] = now
             if abr["lv"] < len(VID_LV) - 1 and now - abr["t_chg"] >= 1.0:
                 if now - abr.get("t_up", 0.0) < 10:        # 올리자마자 다시 밀림 — 이 PC·이 길엔 무리: 다음엔 더 오래 기다렸다 올린다 (오락가락하며 렉 나지 않게)
-                    abr["wait"] = min(abr.get("wait", 20) * 2, 600)
-                abr["lv"] += 1
+                    abr["wait"] = min(abr.get("wait", 8) * 2, 300)
+                abr["lv"] = min(len(VID_LV) - 1, abr["lv"] + (2 if netb or locb else 1))
                 abr["t_chg"] = now
-                log("화질 낮춤 → 단계 %d" % abr["lv"], big.get("name", ""), "길 밀림 %.0f~%.0fms · 이 PC 밀림 %.0f~%.0fms · 풀기 %.0fms" % (
-                    w8["nmin"] * 1000, w8["nmax"] * 1000, w8["lmin"] * 1000, w8["lmax"] * 1000, dec_ * 1000))
+                abr["mild"] = 0
+                log("화질 낮춤 → 단계 %d" % abr["lv"], big.get("name", ""), "길 밀림 %.0f~%.0fms · 이 PC 밀림 %.0f~%.0fms · 풀기 %.0fms · 잃은 장 %d" % (
+                    w8["nmin"] * 1000, w8["nmax"] * 1000, w8["lmin"] * 1000, w8["lmax"] * 1000, dec_ * 1000, lost_))
                 vid_rate(stm, stm["rate"])
         elif w8["nmax"] < 0.04 and w8["lmax"] < 0.03:
-            wt_ = abr.get("wait", 20)
+            wt_ = abr.get("wait", 8)
             if abr["lv"] > 0 and now - abr["good"] >= wt_ and now - abr["t_chg"] >= wt_:
                 abr["lv"] -= 1
                 abr["t_chg"] = abr["t_up"] = now
                 log("화질 올림 → 단계 %d" % abr["lv"], big.get("name", ""))
                 vid_rate(stm, stm["rate"])
+            elif abr["lv"] == 0 and now - abr["good"] >= 300 and abr.get("wait", 8) > 8:
+                abr["wait"] = 8                            # 5분 내내 깨끗 — 다음에 밀려도 다시 빨리 올라오게
         else:
             abr["good"] = now
 
@@ -10299,7 +10431,11 @@ def run_view(cfg):
                     continue
                 qn = None
                 if body[-4:] == VID_TS and len(body) > 12:   # 새 게임 PC — 장 끝의 보낸 때: 받은 때와의 차이에서 '가장 빨랐던 것'을 빼면 길에서 밀린 시간
-                    d_ = (time.time() - (time.perf_counter() - ta)) * 1000 - struct.unpack(">Q", body[-12:-4])[0]
+                    sts_ = struct.unpack(">Q", body[-12:-4])[0]
+                    d_ = (time.time() - (time.perf_counter() - ta)) * 1000 - sts_
+                    if shown and sm is not None:           # 게임 PC 가 앞 장과 몇 ms 사이를 두고 보냈나 (멈춤이 게임 PC 탓인지 길 탓인지)
+                        sm["sg"] = (sts_ - sm["sts"]) / 1000 if sm.get("sts") else 0.0
+                        sm["sts"] = sts_
                     body = body[:-12]
                     stm["ab_ok"] = True
                     if now - stm.get("bt", 0.0) > 30:      # 바닥값은 최근 30~60초 것만 (시계가 조금씩 어긋나도 따라가게)
@@ -10339,9 +10475,11 @@ def run_view(cfg):
                         ag, dg = ta - sm["alt"], tq - sm["dqt"]
                         if (ag > 0.1 or dg > 0.1) and tq - sm.get("slog", 0.0) > 0.5:
                             sm["slog"] = tq
-                            log("1:1 멈춤: 도착 간격 %.0fms · 꺼낸 간격 %.0fms · 줄에서 기다림 %.0fms · 앞 장 풀기 %.0fms · 줄 %d개 · %s" % (
+                            sg_ = sm.get("sg", 0.0)
+                            log("1:1 멈춤: 도착 간격 %.0fms · 꺼낸 간격 %.0fms · 줄에서 기다림 %.0fms · 앞 장 풀기 %.0fms · 줄 %d개 · %s · 게임 PC 보낸 간격 %.0fms → %s" % (
                                 ag * 1000, dg * 1000, (tq - ta) * 1000, sm.get("dec", 0.0) * 1000, iq.qsize(),
-                                "UDP" if vr and vr.next is not None and not stm.get("udp_off") else "TCP"))
+                                "UDP" if vr and vr.next is not None and not stm.get("udp_off") else "TCP", sg_ * 1000,
+                                "이 PC 탓" if dg > 0.1 and ag <= 0.1 else "게임 PC 가 늦게 보냄(찍기·게임)" if sg_ >= ag * 0.7 else "길에서 늦음"))
                     sm["alt"], sm["dqt"] = ta, tq
                     sm["pk"] += 1
                     sm["b"] += len(body)
@@ -10400,6 +10538,8 @@ def run_view(cfg):
             *(["· UDP", vr.st] if vr and vr.next is not None else ["· TCP"]),
             *(["· 게임 PC 마지막 5초", sm["src"], "· 가장 느린 5초", sm.get("src_min")] if sm.get("src") else []))
 
+    inq = {"q": 0, "pd": 0, "bid": secrets.token_hex(4)}   # 조작 번호 — 게임 PC 가 두 길(직통·중계)로 온 같은 조작을 한 번만, 순서대로 누른다
+
     def send_input(**ev):
         if os.environ.get("MOONVIEW_TEST_GHOST"):          # 안 보이는 점검 중엔 조작을 절대 안 보냄
             return
@@ -10409,12 +10549,25 @@ def run_view(cfg):
         if ev.get("t") in ("d", "w") and time.time() < vid.get("hold", 0.0):   # 넘기는 중 — 화면은 아직 앞 PC 라 누르기는 버림
             return
         s = st["sock"]
-        if s and big["win"] and big["ctl"]:
+        if big["win"] and big["ctl"]:                      # 중계가 끊겨도 직통 길로는 간다
             ev["id"] = big["aid"]
             ev["ts"] = int(time.time() * 1000)                 # 게임 PC 가 조작이 얼마나 밀려 처리되는지 잰다 (12-15)
+            if ev.get("t") in ("d", "u", "w", "r", "k", "m"):
+                inq["q"] += 1
+                ev.update(q=inq["q"], bid=inq["bid"])
+                if ev["t"] != "m":                         # 누름·뗌·키·휠은 앞 것 번호를 달아 순서를 지키게
+                    ev["pd"], inq["pd"] = inq["pd"], inq["q"]
+                stm_ = vid["streams"].get(big["aid"])
+                vr_ = stm_.get("vr") if stm_ else None
+                if vr_ and vr_.got and not vr_.dead:       # 화면이 오는 직통 길로 먼저 (중계를 안 거침, 12-17)
+                    try:
+                        vr_.send_inp(json.dumps(ev).encode("utf-8"))
+                    except Exception:
+                        pass
             try:
-                with slock:
-                    send_msg(s, T_INPUT, json.dumps(ev).encode("utf-8"))
+                if s:
+                    with slock:
+                        send_msg(s, T_INPUT, json.dumps(ev).encode("utf-8"))
             except Exception:
                 pass
             if copy["on"] and big["aid"] == copy["main_id"] and ev.get("t") in ("d", "u") and "x" in ev and not big.get("crop"):   # [메인 복사] 메인 창에서 누른 것만

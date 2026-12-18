@@ -75,13 +75,14 @@ FILE_CHUNK = 512 * 1024
 T_VID = 16                  # TCP 화면 (리모트티 방식): 중계 → 수신 "보내기 시작"(JSON) / 수신 → 중계 → 바둑판 H.264 한 장씩
 T_RENAME = 18                # 바둑판 → 중계: PC 번호·이름 바꾸기 {"set":[{id,no,name}], "reset":[id]} — 중계가 기억한다 (12-14)
 T_VINFO = 17                # 수신 → 바둑판: TCP 화면 압축기 이름·크기 (JSON)
+T_SPOT = 20                 # 자리 단추 10칸: 바둑판 → 중계 (바꿈) / 중계 → 모든 바둑판 — 같은 아이디(같은 중계) 바둑판끼리 함께 (12-18)
 T_CLIP = 19                 # 수신 → 중계 → 그 PC 를 크게 보는 바둑판: 그 PC 에서 복사한 글 (반대로는 T_INPUT {"t":"clip"}) — PC 사이 복사·붙여넣기 (12-15)
 VID_MIN = "20261210.59"     # 이 버전부터 수신 PC 가 TCP 화면을 보낼 수 있다
 FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받을 수 있다
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.197"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.198"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.197"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -328,6 +329,7 @@ class Hub:
         self.stats = {}                                    # 수신 PC 별 CPU·램 등 ([메인 리스트])
         self.mon = {"ms": int(cfg.get("mon_ms") or 0), "q": int(cfg.get("mon_q") or 0)}
         self.ren = {str(k): v for k, v in (cfg.get("rename") or {}).items() if isinstance(v, dict)}   # 바둑판에서 바꾼 번호·이름 (PC id → {no, name})
+        self.spots = spot_norm(cfg["spots"]) if isinstance(cfg.get("spots"), list) else None   # 자리 단추 (집은 이 PC 바둑판이 쓰던 것부터)
         self.vpend, self.vids = {}, {}
         self.vaddrs = set()                                # 붙었던 바둑판 주소 (Tailscale 만료 끄기 대상)
         self.addr_old = {str(k): str(v) for k, v in (cfg.get("addr_old") or {}).items()}   # PC id → 망을 옮기기 전 주소 ([메인 리스트] '기존 아이피', 12-14)
@@ -856,6 +858,7 @@ class Hub:
         v.offer("_list", T_LIST, self.list_payload())
         v.offer("_stat", T_STAT, self.stat_payload())
         v.offer("_mon", T_MON, self.mon_payload())
+        v.offer("_spot", T_SPOT, json.dumps({"list": self.spots}, ensure_ascii=False).encode("utf-8"))   # 없으면 null — 바둑판이 제 것을 올린다
         for k, p in thumbs:
             v.offer(k, T_THUMB, p)
         try:                                               # 옛 바둑판이 붙으면 중계의 새 판을 보내 스스로 바꾸게 (회사 바둑판이 .37 에 멈춰 있었음)
@@ -913,6 +916,20 @@ class Hub:
                     except Exception:
                         v.offer(("_f", hdr.get("rid")), T_FILE,
                                 file_pack({"rid": hdr.get("rid"), "err": "그 PC 가 지금 연결돼 있지 않습니다"}))
+                elif typ == T_SPOT:                        # [자리 단추] 바뀜 — 기억하고 모든 바둑판에 (보낸 바둑판 포함)
+                    try:
+                        lst = spot_norm(json.loads(body.decode("utf-8")).get("list"))
+                    except Exception as e:
+                        log("자리 단추 받기 오류", repr(e)[:120])
+                        continue
+                    with self.lock:
+                        self.spots = lst
+                        vs = list(self.viewers)
+                    save_cfg_items({"spots": lst})
+                    log("자리 단추 바뀜 — 바둑판 %d개에 보냄" % len(vs), addr[0])
+                    p = json.dumps({"list": lst}, ensure_ascii=False).encode("utf-8")
+                    for v2 in vs:
+                        v2.offer("_spot", T_SPOT, p)
                 elif typ == T_RENAME:                      # [번호·이름 바꾸기]
                     try:
                         self.rename(body)
@@ -6837,6 +6854,8 @@ def run_view(cfg):
                         st["mon"] = json.loads(body.decode("utf-8"))
                     elif typ == T_VUPDATE:
                         st["vupd"] = body
+                    elif typ == T_SPOT:                    # 같은 아이디 바둑판끼리 자리 단추 (아래 tick 에서 반영)
+                        st["spot_in"] = json.loads(body.decode("utf-8"))
                     elif typ == T_FILE:
                         hdr, data = file_unpack(body)
                         q = st["fwait"].get(hdr.get("rid"))
@@ -7641,7 +7660,7 @@ def run_view(cfg):
     #    · 칸을 끌어 다른 칸에 놓으면 자리가 바뀐다 · 오른쪽 클릭 = 새로 등록·이름 바꾸기·명령 넣기·지우기
     #    대상 = '따라 누르기'로 고른 PC, 아무것도 안 골랐으면 켜진 PC 모두 (집 메인 PC·이 PC 는 빼고 — 복사 클릭과 같은 규칙) ──
     spot = {"list": spot_norm(cfg.get("spots")), "open": bool(cfg.get("spot_open")), "rec": None, "busy": False,
-            "btns": [], "drag": None}
+            "btns": [], "drag": None, "mine": isinstance(cfg.get("spots"), list)}
     spot_fr = tk.Frame(root, bg="#232428")
     spot_tg = tk.Button(tabbar, font=("맑은 고딕", 10, "bold"), relief="flat", padx=12, fg="#fff")
     spot_tg.pack(side="right", padx=2, pady=3)
@@ -7656,6 +7675,37 @@ def run_view(cfg):
 
     def spot_save():
         save_cfg_items({"spots": spot["list"]})
+        spot["mine"] = True
+        spot_send()
+
+    def spot_send():
+        """중계에 올림 — 중계가 기억하고 같은 아이디의 다른 바둑판(회사 등)에도 보낸다 (12-18 '아이디가 같으면 자리 단추도 같이')."""
+        s = st["sock"]
+        if s:
+            try:
+                with slock:
+                    send_msg(s, T_SPOT, json.dumps({"list": spot["list"]}, ensure_ascii=False).encode("utf-8"))
+            except Exception as e:
+                log("자리 단추 올리기 실패", repr(e)[:120])
+
+    def spot_recv(obj):
+        """중계가 기억한 자리 단추를 받음. 중계에 아직 없으면(null) 이 PC 에서 저장한 게 있을 때만 올린다."""
+        lst = obj.get("list") if isinstance(obj, dict) else None
+        if lst is None:
+            if spot["mine"]:
+                spot_send()
+                log("자리 단추: 중계에 없어 이 바둑판 것을 올림")
+            return
+        lst = spot_norm(lst)
+        if lst == spot["list"]:
+            return
+        spot["list"] = lst
+        save_cfg_items({"spots": lst})
+        spot["mine"] = True
+        if spot["rec"] and spot["list"][spot["rec"]["i"]] is not None:   # 등록 중이던 칸에 다른 바둑판이 넣음 — 등록은 그만
+            spot["rec"] = None
+        spot_paint()
+        log("자리 단추: 같은 아이디 바둑판에서 받음")
 
     def spot_look(i):
         """칸 i 의 (글, 바탕색, 글색, 굵게)."""
@@ -10660,12 +10710,28 @@ def run_view(cfg):
         if sk:
             try:
                 with stm.get("wl") or threading.Lock():
-                    send_msg(sk, T_VID, json.dumps(dict({"fps": r, "ab": 1, "lv": lv_old(abr["lv"]), "lv2": abr["lv"]}, **more)).encode("utf-8"))
+                    lv_ = abr["lv"] if stm is vid["show"] else abr_lv(stm["aid"])[0]   # 미리 받는 PC 는 그 PC 의 단계
+                    send_msg(sk, T_VID, json.dumps(dict({"fps": r, "ab": 1, "lv": lv_old(lv_), "lv2": lv_}, **more)).encode("utf-8"))
             except Exception:
                 pass
 
     # ── 화질 자동 조절 (12-15 사용자: 나보다 컴퓨터·인터넷 안 좋은 사람도 렉 없게 — 리모트티처럼 화질을 조금 낮춰서라도) ──
-    abr = {"lv": 0, "t_chg": 0.0, "good": time.time(), "t_flush": 0.0}
+    abr = {"lv": 0, "t_chg": 0.0, "good": time.time(), "t_flush": 0.0, "by": {}}
+
+    def abr_lv(aid):
+        """그 PC 의 화질 단계·기다림 — 1분 넘게 안 본 PC 는 처음(선명)부터.
+        12-18 사용자 '갑자기 흐릿해져서 안 돌아오고 재시작해야 돌아온다': 단계가 바둑판 전체에 하나라
+        한 PC 가 2초 밀려 1600x900 까지 내린 것이 그 뒤 여는 모든 PC 에 남았다 — 이제 PC 마다 따로."""
+        lv, t, wt = abr["by"].get(aid, (0, 0.0, 8))
+        return (lv, wt) if time.time() - t < 60 else (0, 8)
+
+    def abr_switch(aid):
+        """보는 PC 가 바뀜 — 그 PC 의 단계로 바꾼다 (보던 PC 의 단계는 abr_eval 이 1초마다 적어 둠)."""
+        now = time.time()
+        lv, wt = abr_lv(aid)
+        if lv != abr["lv"]:
+            log("화질 단계 %d → %d (PC 마다 따로)" % (abr["lv"], lv))
+        abr.update(lv=lv, wait=wt, t_chg=now, good=now, mild=0)
 
     def abr_eval(stm, w8, iq):
         """1초마다 감도 조절 (12-17 새로): 장이 길에서 밀리나(보낸 때 → 받은 때) · UDP 로 장을 잃었나 · 이 PC 에서 밀리나(받은 때 → 풀 때).
@@ -10714,7 +10780,7 @@ def run_view(cfg):
                 log("화질 낮춤 → 단계 %d" % abr["lv"], big.get("name", ""), "길 밀림 %.0f~%.0fms · 이 PC 밀림 %.0f~%.0fms · 풀기 %.0fms · 잃은 장 %d" % (
                     w8["nmin"] * 1000, w8["nmax"] * 1000, w8["lmin"] * 1000, w8["lmax"] * 1000, dec_ * 1000, lost_))
                 vid_rate(stm, stm["rate"])
-        elif w8["nmax"] < 0.04 and w8["lmax"] < 0.03:
+        elif w8["nmax"] < 0.08 and w8["lmax"] < 0.05:   # 깨끗 (0.04·0.03 은 회사처럼 먼 길에선 거의 안 와서 한 번 내리면 못 올라왔다)
             wt_ = abr.get("wait", 8)
             if abr["lv"] > 0 and now - abr["good"] >= wt_ and now - abr["t_chg"] >= wt_:
                 abr["lv"] -= 1
@@ -10725,6 +10791,7 @@ def run_view(cfg):
                 abr["wait"] = 8                            # 5분 내내 깨끗 — 다음에 밀려도 다시 빨리 올라오게
         else:
             abr["good"] = now
+        abr["by"][stm["aid"]] = (abr["lv"], now, abr.get("wait", 8))
 
     def vid_close(stm):
         stm["alive"] = False
@@ -10762,6 +10829,7 @@ def run_view(cfg):
         big["vid_on"], big["vid_retry"] = False, 0.0
         if prev is not None and prev is not stm:
             vid_rate(prev, VID_IDLE)                       # 보던 PC 는 미리 받기로 내림 (앞·뒤가 아니면 아래에서 끊음)
+        abr_switch(a["id"])
         if stm:
             vid["show"] = stm
             vid_rate(stm, int(cfg.get("vid_fps") or 60))
@@ -11949,6 +12017,11 @@ def run_view(cfg):
         if view["tab"] == "list" and time.time() - view["lst_t"] > 2:
             view["lst_t"] = time.time()
             refresh_list()
+        if "spot_in" in st:                                 # 같은 아이디 바둑판에서 바꾼 자리 단추
+            try:
+                spot_recv(st.pop("spot_in"))
+            except Exception as e:
+                log("자리 단추 반영 오류", repr(e)[:120])
         if st.get("upd"):                                   # [모두 업데이트] 결과
             r, st["upd"] = st["upd"], None
             hold[0] = 0.0

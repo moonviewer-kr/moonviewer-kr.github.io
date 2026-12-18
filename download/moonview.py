@@ -82,8 +82,8 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.198"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
-AGENT_VER = "20261210.197"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
+VERSION = "20261210.199"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+AGENT_VER = "20261210.199"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
 
@@ -2546,12 +2546,15 @@ def vid_send(cfg, req):
                         if time.time() - me_["t"] >= 2.0:
                             avg_ = me_["s"] / me_["n"]
                             gap_ = 1.0 / min(float(fps), float(VID_LV[max(ctl["lv"], ctl["lv_me"])][2]), 30.0 if enc.name == "libx264" else float(fps))
-                            if avg_ > gap_ * 0.6 and ctl["lv_me"] < VID_LV_SMALL:   # 크기를 줄여야 압축이 가벼워진다 — 바로 1920 단계로
+                            me_["hi"] = me_.get("hi", 0) + 1 if avg_ > gap_ * 0.6 else 0   # 2초 두 번 연달아일 때만 (게임 불러오기 같은 잠깐 튐으론 안 줄임)
+                            if me_["hi"] >= 2 and ctl["lv_me"] < VID_LV_SMALL:   # 크기를 줄여야 압축이 가벼워진다 — 바로 1920 단계로
                                 ctl["lv_me"] = VID_LV_SMALL
                                 me_["ok"] = time.time()
                                 me_["dn"] = me_.get("dn", 0) + 1   # 줄인 횟수 — 여러 번이면 원래 크기로 돌아가기까지 더 오래 기다린다
                                 log("이 PC 가 압축을 못 따라감 (장당 %.0fms) — 스스로 단계 %d (1920)" % (avg_ * 1000, VID_LV_SMALL))
-                            elif avg_ < gap_ * 0.12 and ctl["lv_me"] > 0:   # 줄인 크기에서 아주 여유 있을 때만 원래 크기로 (오락가락 않게)
+                            elif avg_ < gap_ * 0.5 and ctl["lv_me"] > 0:    # 줄인 크기에서 여유 있으면 기다렸다 원래 크기로 — 무거우면 4초 만에 다시 줄고 다음엔 두 배 기다림
+                                # 12-18 베타 제보 '흐릿한 게 자주': 0.12(장당 4ms)는 줄여도 색 바꾸기 비용이 그대로라 바쁜 게임 PC 에선 안 와서
+                                # 22대 기록에 줄임 18번·되돌림 0번 — 한 번 줄면 1920·압축 양 40% 로 계속 흐렸다 (그래픽카드 압축으로도 못 넘어감)
                                 if time.time() - me_["ok"] >= min(600, 20 * 2 ** (me_.get("dn", 1) - 1)):
                                     ctl["lv_me"] = 0
                                     me_["ok"] = time.time()

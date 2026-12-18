@@ -82,7 +82,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.200"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.201"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.200"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -332,6 +332,8 @@ class Hub:
         self.spots = spot_norm(cfg["spots"]) if isinstance(cfg.get("spots"), list) else None   # 자리 단추 (집은 이 PC 바둑판이 쓰던 것부터)
         self.vpend, self.vids = {}, {}
         self.vaddrs = set()                                # 붙었던 바둑판 주소 (Tailscale 만료 끄기 대상)
+        self.dup_ids = {str(k): [e for e in v if isinstance(e, dict)] for k, v in (cfg.get("dup_ids") or {}).items()
+                        if isinstance(v, list)}            # 컴퓨터 이름이 같은 PC 들 (복사한 윈도우) → [{addr,no,name}, …] 순서가 자리 (12-18 베타 '7번 나가고 6번 나감')
         self.addr_old = {str(k): str(v) for k, v in (cfg.get("addr_old") or {}).items()}   # PC id → 망을 옮기기 전 주소 ([메인 리스트] '기존 아이피', 12-14)
         self.fflock, self.ffsem = threading.Lock(), threading.Semaphore(3)   # ffmpeg 나눠 주기 — 한 번에 3대까지                     # TCP 화면: 수신 PC 가 붙기를 기다리는 바둑판 / PC 별 보는 수
 
@@ -481,16 +483,47 @@ class Hub:
         except Exception:
             pass
 
+    def pick_aid(self, base, h, addr):
+        """컴퓨터 이름(base)이 같은데 다른 PC 면 따로 자리를 준다 — 전엔 나중에 붙은 PC 가 먼저 PC 를 덮어써서
+        재시작할 때마다 다른 번호가 사라졌다 (12-18 베타). 한 번 알아낸 짝은 moonview.json 'dup_ids' 에 남겨 늘 같은 자리로.
+        같은 PC 가 주소만 바꿔 다시 붙는 것(망 옮김)과 헷갈리지 않게: 먼저 PC 가 15초 안에 신호를 보냈고
+        주소·번호·이름까지 달라야 다른 PC 로 본다. self.lock 을 잡고 부른다."""
+        me = {"addr": str(h.get("addr") or addr[0])[:64], "no": int(h.get("no") or 0), "name": str(h.get("name") or base)[:80]}
+        fam = self.dup_ids.get(base)
+        if fam:
+            i = next((i for i, e in enumerate(fam) if e.get("no") == me["no"] and e.get("name") == me["name"]), None)
+            if i is None:
+                i = next((i for i, e in enumerate(fam) if e.get("addr") == me["addr"]), None)
+            if i is None:
+                fam.append(me)
+                i = len(fam) - 1
+                save_cfg_items({"dup_ids": self.dup_ids})
+                log("같은 컴퓨터 이름 PC 하나 더 — 따로 자리", base, "#%d" % (i + 1), me)
+            elif fam[i] != me:                             # 주소·번호·이름이 바뀌었으면 새로 기억
+                fam[i] = me
+                save_cfg_items({"dup_ids": self.dup_ids})
+            return base if i == 0 else "%s#%d" % (base, i + 1)
+        a = self.agents.get(base)
+        if (a and a.get("online") and a.get("sock") is not None and time.time() - a.get("rx", 0) < 15
+                and (a.get("addr") or a.get("peer")) and me["addr"] != (a.get("addr") or a.get("peer"))
+                and tuple(a.get("orig") or ()) != (me["no"], me["name"])):
+            old = {"addr": a.get("addr") or a.get("peer"), "no": (a.get("orig") or (0, ""))[0], "name": (a.get("orig") or (0, ""))[1]}
+            self.dup_ids[base] = [old, me]
+            save_cfg_items({"dup_ids": self.dup_ids})
+            log("같은 컴퓨터 이름 PC 2대 — 서로 밀어내지 않게 따로 자리", base, old, me)
+            return base + "#2"
+        return base
+
     def run_agent(self, c, h, addr):
-        aid = str(h.get("id") or addr[0])[:64]
         with self.lock:
+            aid = self.pick_aid(str(h.get("id") or addr[0])[:64], h, addr)
             a = self.agents.setdefault(aid, {"thumb": None, "wlock": threading.Lock()})
             prev, new_addr = a.get("addr") or "", str(h.get("addr") or "")[:64]
             if prev and new_addr and prev != new_addr and aid not in self.addr_old:   # 주소가 바뀐 PC — 처음 주소를 '기존' 으로 남긴다
                 self.addr_old[aid] = prev
                 save_cfg_items({"addr_old": dict(self.addr_old)})
             a.update(name=str(h.get("name") or aid)[:80], no=int(h.get("no") or 0),
-                     online=True, sock=c, addr=str(h.get("addr") or "")[:64], ver=str(h.get("ver") or "")[:20])
+                     online=True, sock=c, addr=str(h.get("addr") or "")[:64], ver=str(h.get("ver") or "")[:20], rx=time.time(), peer=addr[0])
             a["orig"] = (a["no"], a["name"])               # 그 PC 가 설치 때 정한 번호·이름
             r_ = self.ren.get(aid)
             if r_ and r_.get("base") and tuple(r_["base"]) != a["orig"]:   # 그 PC 에서 번호·이름을 새로 정함 (12-15 베타: 바꿔도 바둑판엔 옛 번호)
@@ -511,6 +544,8 @@ class Hub:
         try:
             while True:
                 typ, body = recv_msg(c)
+                if a.get("sock") is c:
+                    a["rx"] = time.time()                  # 살아 있는 표시 (같은 이름 다른 PC 가려낼 때)
                 if typ == T_STAT:                          # CPU·램 등 → 보는 쪽들의 [메인 리스트]
                     try:
                         d = json.loads(body.decode("utf-8"))

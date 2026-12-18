@@ -82,7 +82,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.201"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.202"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.200"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -10747,13 +10747,36 @@ def run_view(cfg):
         if sk:
             try:
                 with stm.get("wl") or threading.Lock():
-                    lv_ = abr["lv"]                    # 단계는 바둑판 하나 — 막히는 곳은 대개 이 PC·이 길이라 모든 PC 가 같이 (12-18 PC 마다 따로 했더니 넘길 때마다 원래 크기부터라 끊기고 느려짐)
+                    lv_ = lv_eff(stm.get("aid"))       # 바둑판 공통 단계 + 그 PC 만 더 낮춘 만큼 (12-18 2.02 — 공통보다 높게는 시작 안 함)
                     send_msg(sk, T_VID, json.dumps(dict({"fps": r, "ab": 1, "lv": lv_old(lv_), "lv2": lv_}, **more)).encode("utf-8"))
             except Exception:
                 pass
 
     # ── 화질 자동 조절 (12-15 사용자: 나보다 컴퓨터·인터넷 안 좋은 사람도 렉 없게 — 리모트티처럼 화질을 조금 낮춰서라도) ──
-    abr = {"lv": 0, "t_chg": 0.0, "good": time.time(), "t_flush": 0.0}
+    abr = {"lv": 0, "t_chg": 0.0, "good": time.time(), "t_flush": 0.0, "pc": {}, "hit": {}}
+    # 단계 두 가지 (12-18 2.02 사용자 '22번 하나가 흐려지면 왜 손도 안 댄 나머지까지 다 흐려지나'):
+    #  · abr["lv"] = 바둑판 공통 — 이 PC·인터넷 탓 (여러 PC 에서 밀리거나 이 PC 가 못 풀 때)
+    #  · abr["pc"][aid]["x"] = 그 PC 만 더 낮춘 칸 — 한 PC 만 밀릴 때 (실제로 집 바둑판 이틀치 낮춤 87번 중 no19 61·no11 16)
+    # 그 PC 의 단계 = 공통 + x. 새로 여는 PC 는 공통부터라 1.98 처럼 원래 크기부터 받다 끊기지 않는다.
+
+    def abr_pc(aid):
+        p = abr["pc"].get(aid)
+        if p is None:
+            p = abr["pc"][aid] = {"x": 0, "t_chg": 0.0, "t_up": 0.0, "good": time.time(), "wait": 8}
+        return p
+
+    def lv_eff(aid):
+        """그 PC 에 쓸 화질 단계. 안 보는 동안엔 더 낮춘 칸이 2분마다 한 칸씩 풀린다 (부하가 지나갔을 수 있으니)."""
+        p = abr["pc"].get(aid)
+        x = 0
+        if p and p["x"]:
+            sh = vid.get("show")
+            if not (sh and sh.get("aid") == aid):
+                n_ = int((time.time() - p["t_chg"]) // 120)
+                if n_ > 0:
+                    p["x"], p["t_chg"] = max(0, p["x"] - n_), time.time()
+            x = p["x"]
+        return min(len(VID_LV) - 1, abr["lv"] + x)
 
     def abr_eval(stm, w8, iq):
         """1초마다 감도 조절 (12-17 새로): 장이 길에서 밀리나(보낸 때 → 받은 때) · UDP 로 장을 잃었나 · 이 PC 에서 밀리나(받은 때 → 풀 때).
@@ -10791,26 +10814,59 @@ def run_view(cfg):
             stm["skip"] = True
             vid_rate(stm, stm["rate"], key=1)
             log("밀린 장 %d개 버리고 새 키 장부터" % n_)
+        aid_ = stm.get("aid")
+        p_ = abr_pc(aid_)
+        top_ = len(VID_LV) - 1
         if netb or locb or abr["mild"] >= 2 or lost_ > 0:
-            abr["good"] = now
-            if abr["lv"] < len(VID_LV) - 1 and now - abr["t_chg"] >= 1.0:
-                if now - abr.get("t_up", 0.0) < 10:        # 올리자마자 다시 밀림 — 이 PC·이 길엔 무리: 다음엔 더 오래 기다렸다 올린다 (오락가락하며 렉 나지 않게)
-                    abr["wait"] = min(abr.get("wait", 8) * 2, 60)   # 300 초까지 기다렸더니 흐린 채로 안 돌아왔다 (12-18 베타) — 길어야 1분
-                abr["lv"] = min(len(VID_LV) - 1, abr["lv"] + (2 if netb or locb else 1))
-                abr["t_chg"] = now
+            p_["good"] = now
+            hit_ = abr["hit"]
+            if now - hit_.get(aid_, 0.0) >= 1.0:
+                hit_[aid_] = now
+            for k_ in [k_ for k_, t_ in hit_.items() if now - t_ > 120]:
+                hit_.pop(k_, None)
+            # 공통으로 낮출지: 이 PC 가 못 풀어 줄이 생김(locb) 이거나, 2분 안에 다른 PC 에서도 밀렸으면 = 이 PC·인터넷 탓
+            glob_ = locb or any(k_ != aid_ for k_ in hit_)
+            step_ = 2 if netb or locb else 1
+            why_ = "길 밀림 %.0f~%.0fms · 이 PC 밀림 %.0f~%.0fms · 풀기 %.0fms · 잃은 장 %d" % (
+                w8["nmin"] * 1000, w8["nmax"] * 1000, w8["lmin"] * 1000, w8["lmax"] * 1000, dec_ * 1000, lost_)
+            if glob_:
+                abr["good"] = now
+                if abr["lv"] < top_ and now - abr["t_chg"] >= 1.0:
+                    if now - abr.get("t_up", 0.0) < 10:    # 올리자마자 다시 밀림 — 이 PC·이 길엔 무리: 다음엔 더 오래 기다렸다 올린다 (오락가락하며 렉 나지 않게)
+                        abr["wait"] = min(abr.get("wait", 8) * 2, 60)   # 300 초까지 기다렸더니 흐린 채로 안 돌아왔다 (12-18 베타) — 길어야 1분
+                    abr["lv"] = min(top_, abr["lv"] + step_)
+                    p_["x"] = min(p_["x"], top_ - abr["lv"])
+                    abr["t_chg"] = now
+                    abr["mild"] = 0
+                    log("화질 낮춤(모든 PC) → 단계 %d" % abr["lv"], big.get("name", ""), why_,
+                        "· 밀린 PC %d대" % len(hit_) if not locb else "· 이 PC 가 못 풂")
+                    vid_rate(stm, stm["rate"])
+            elif abr["lv"] + p_["x"] < top_ and now - p_["t_chg"] >= 1.0:   # 이 PC 만 밀림 = 그 게임 PC·그 PC 길 탓 → 그 PC 만 낮춘다
+                if now - p_["t_up"] < 10:
+                    p_["wait"] = min(p_["wait"] * 2, 60)
+                p_["x"] = min(top_ - abr["lv"], p_["x"] + step_)
+                p_["t_chg"] = now
                 abr["mild"] = 0
-                log("화질 낮춤 → 단계 %d" % abr["lv"], big.get("name", ""), "길 밀림 %.0f~%.0fms · 이 PC 밀림 %.0f~%.0fms · 풀기 %.0fms · 잃은 장 %d" % (
-                    w8["nmin"] * 1000, w8["nmax"] * 1000, w8["lmin"] * 1000, w8["lmax"] * 1000, dec_ * 1000, lost_))
+                log("화질 낮춤(이 PC 만) → 단계 %d (공통 %d)" % (abr["lv"] + p_["x"], abr["lv"]), big.get("name", ""), why_)
                 vid_rate(stm, stm["rate"])
         elif w8["nmax"] < 0.08 and w8["lmax"] < 0.05:   # 깨끗 (0.04·0.03 은 회사처럼 먼 길에선 거의 안 와서 한 번 내리면 못 올라왔다)
-            wt_ = abr.get("wait", 8)
-            if abr["lv"] > 0 and now - abr["good"] >= wt_ and now - abr["t_chg"] >= wt_:
-                abr["lv"] -= 1
-                abr["t_chg"] = abr["t_up"] = now
-                log("화질 올림 → 단계 %d" % abr["lv"], big.get("name", ""))
-                vid_rate(stm, stm["rate"])
-            elif abr["lv"] == 0 and now - abr["good"] >= 300 and abr.get("wait", 8) > 8:
-                abr["wait"] = 8                            # 5분 내내 깨끗 — 다음에 밀려도 다시 빨리 올라오게
+            if p_["x"] > 0:                                # 이 PC 만 낮춘 것부터 푼다
+                if now - p_["good"] >= p_["wait"] and now - p_["t_chg"] >= p_["wait"]:
+                    p_["x"] -= 1
+                    p_["t_chg"] = p_["t_up"] = now
+                    log("화질 올림(이 PC) → 단계 %d" % (abr["lv"] + p_["x"]), big.get("name", ""))
+                    vid_rate(stm, stm["rate"])
+            else:
+                if now - p_["good"] >= 300:
+                    p_["wait"] = 8
+                wt_ = abr.get("wait", 8)
+                if abr["lv"] > 0 and now - abr["good"] >= wt_ and now - abr["t_chg"] >= wt_:
+                    abr["lv"] -= 1
+                    abr["t_chg"] = abr["t_up"] = now
+                    log("화질 올림 → 단계 %d" % abr["lv"], big.get("name", ""))
+                    vid_rate(stm, stm["rate"])
+                elif abr["lv"] == 0 and now - abr["good"] >= 300 and abr.get("wait", 8) > 8:
+                    abr["wait"] = 8                        # 5분 내내 깨끗 — 다음에 밀려도 다시 빨리 올라오게
         else:
             abr["good"] = now
 

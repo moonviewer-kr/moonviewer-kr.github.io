@@ -82,8 +82,8 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.199"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
-AGENT_VER = "20261210.199"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
+VERSION = "20261210.200"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+AGENT_VER = "20261210.200"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
 
@@ -2546,8 +2546,7 @@ def vid_send(cfg, req):
                         if time.time() - me_["t"] >= 2.0:
                             avg_ = me_["s"] / me_["n"]
                             gap_ = 1.0 / min(float(fps), float(VID_LV[max(ctl["lv"], ctl["lv_me"])][2]), 30.0 if enc.name == "libx264" else float(fps))
-                            me_["hi"] = me_.get("hi", 0) + 1 if avg_ > gap_ * 0.6 else 0   # 2초 두 번 연달아일 때만 (게임 불러오기 같은 잠깐 튐으론 안 줄임)
-                            if me_["hi"] >= 2 and ctl["lv_me"] < VID_LV_SMALL:   # 크기를 줄여야 압축이 가벼워진다 — 바로 1920 단계로
+                            if avg_ > gap_ * 0.6 and ctl["lv_me"] < VID_LV_SMALL:   # 못 따라가면 바로 (2초 두 번 기다렸더니 그동안 렉 — 12-18 베타)   # 크기를 줄여야 압축이 가벼워진다 — 바로 1920 단계로
                                 ctl["lv_me"] = VID_LV_SMALL
                                 me_["ok"] = time.time()
                                 me_["dn"] = me_.get("dn", 0) + 1   # 줄인 횟수 — 여러 번이면 원래 크기로 돌아가기까지 더 오래 기다린다
@@ -10713,28 +10712,13 @@ def run_view(cfg):
         if sk:
             try:
                 with stm.get("wl") or threading.Lock():
-                    lv_ = abr["lv"] if stm is vid["show"] else abr_lv(stm["aid"])[0]   # 미리 받는 PC 는 그 PC 의 단계
+                    lv_ = abr["lv"]                    # 단계는 바둑판 하나 — 막히는 곳은 대개 이 PC·이 길이라 모든 PC 가 같이 (12-18 PC 마다 따로 했더니 넘길 때마다 원래 크기부터라 끊기고 느려짐)
                     send_msg(sk, T_VID, json.dumps(dict({"fps": r, "ab": 1, "lv": lv_old(lv_), "lv2": lv_}, **more)).encode("utf-8"))
             except Exception:
                 pass
 
     # ── 화질 자동 조절 (12-15 사용자: 나보다 컴퓨터·인터넷 안 좋은 사람도 렉 없게 — 리모트티처럼 화질을 조금 낮춰서라도) ──
-    abr = {"lv": 0, "t_chg": 0.0, "good": time.time(), "t_flush": 0.0, "by": {}}
-
-    def abr_lv(aid):
-        """그 PC 의 화질 단계·기다림 — 1분 넘게 안 본 PC 는 처음(선명)부터.
-        12-18 사용자 '갑자기 흐릿해져서 안 돌아오고 재시작해야 돌아온다': 단계가 바둑판 전체에 하나라
-        한 PC 가 2초 밀려 1600x900 까지 내린 것이 그 뒤 여는 모든 PC 에 남았다 — 이제 PC 마다 따로."""
-        lv, t, wt = abr["by"].get(aid, (0, 0.0, 8))
-        return (lv, wt) if time.time() - t < 60 else (0, 8)
-
-    def abr_switch(aid):
-        """보는 PC 가 바뀜 — 그 PC 의 단계로 바꾼다 (보던 PC 의 단계는 abr_eval 이 1초마다 적어 둠)."""
-        now = time.time()
-        lv, wt = abr_lv(aid)
-        if lv != abr["lv"]:
-            log("화질 단계 %d → %d (PC 마다 따로)" % (abr["lv"], lv))
-        abr.update(lv=lv, wait=wt, t_chg=now, good=now, mild=0)
+    abr = {"lv": 0, "t_chg": 0.0, "good": time.time(), "t_flush": 0.0}
 
     def abr_eval(stm, w8, iq):
         """1초마다 감도 조절 (12-17 새로): 장이 길에서 밀리나(보낸 때 → 받은 때) · UDP 로 장을 잃었나 · 이 PC 에서 밀리나(받은 때 → 풀 때).
@@ -10776,7 +10760,7 @@ def run_view(cfg):
             abr["good"] = now
             if abr["lv"] < len(VID_LV) - 1 and now - abr["t_chg"] >= 1.0:
                 if now - abr.get("t_up", 0.0) < 10:        # 올리자마자 다시 밀림 — 이 PC·이 길엔 무리: 다음엔 더 오래 기다렸다 올린다 (오락가락하며 렉 나지 않게)
-                    abr["wait"] = min(abr.get("wait", 8) * 2, 300)
+                    abr["wait"] = min(abr.get("wait", 8) * 2, 60)   # 300 초까지 기다렸더니 흐린 채로 안 돌아왔다 (12-18 베타) — 길어야 1분
                 abr["lv"] = min(len(VID_LV) - 1, abr["lv"] + (2 if netb or locb else 1))
                 abr["t_chg"] = now
                 abr["mild"] = 0
@@ -10794,7 +10778,6 @@ def run_view(cfg):
                 abr["wait"] = 8                            # 5분 내내 깨끗 — 다음에 밀려도 다시 빨리 올라오게
         else:
             abr["good"] = now
-        abr["by"][stm["aid"]] = (abr["lv"], now, abr.get("wait", 8))
 
     def vid_close(stm):
         stm["alive"] = False
@@ -10832,7 +10815,6 @@ def run_view(cfg):
         big["vid_on"], big["vid_retry"] = False, 0.0
         if prev is not None and prev is not stm:
             vid_rate(prev, VID_IDLE)                       # 보던 PC 는 미리 받기로 내림 (앞·뒤가 아니면 아래에서 끊음)
-        abr_switch(a["id"])
         if stm:
             vid["show"] = stm
             vid_rate(stm, int(cfg.get("vid_fps") or 60))

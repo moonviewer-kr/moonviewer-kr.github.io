@@ -82,7 +82,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.204"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.205"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.200"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -4064,67 +4064,6 @@ def sunshine_quiet():
     return "끔" if r.returncode == 0 else "끔(Sunshine 다시 켜기 실패 %d)" % r.returncode
 
 
-class ClickTap:
-    """[메인 복사] 가 켜져 있을 때만 — 내 마우스 왼쪽·오른쪽 누름/뗌을 받아 적는다 (막지 않고 그대로 흘려보냄)."""
-
-    def __init__(self):
-        import collections
-        self.q = collections.deque(maxlen=200)
-        self.tid, self.th = 0, None
-
-    def start(self):
-        if self.th and self.th.is_alive():
-            return
-        self.th = threading.Thread(target=self._loop, daemon=True)
-        self.th.start()
-
-    def stop(self):
-        import ctypes
-        if self.tid:
-            ctypes.windll.user32.PostThreadMessageW(self.tid, 0x0012, 0, 0)   # WM_QUIT
-        self.th = None
-
-    def _loop(self):
-        import ctypes
-        from ctypes import wintypes
-        u, k = ctypes.windll.user32, ctypes.windll.kernel32
-        LRESULT = ctypes.c_ssize_t
-        HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
-
-        class MS(ctypes.Structure):
-            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long), ("data", wintypes.DWORD),
-                        ("flags", wintypes.DWORD), ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
-        u.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
-        u.CallNextHookEx.restype = LRESULT
-        u.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
-        u.SetWindowsHookExW.restype = wintypes.HHOOK
-        k.GetModuleHandleW.restype = wintypes.HMODULE
-        pt = wintypes.POINT()
-
-        def proc(code, wp, lp):
-            try:
-                if code == 0 and wp in (0x201, 0x202, 0x204, 0x205):
-                    if not ctypes.cast(lp, ctypes.POINTER(MS)).contents.flags & 1:   # 프로그램이 만든 클릭은 빼고
-                        u.GetCursorPos(ctypes.byref(pt))   # 창 자리와 같은 좌표계 (화면 배율 차이 없게)
-                        self.q.append((wp, pt.x, pt.y))
-            except Exception:
-                pass
-            return u.CallNextHookEx(None, code, wp, lp)
-
-        cb = HOOKPROC(proc)
-        self.tid = k.GetCurrentThreadId()
-        h = u.SetWindowsHookExW(14, cb, k.GetModuleHandleW(None), 0)   # WH_MOUSE_LL
-        msg = wintypes.MSG()
-        try:
-            while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-                u.TranslateMessage(ctypes.byref(msg))
-                u.DispatchMessageW(ctypes.byref(msg))
-        finally:
-            if h:
-                u.UnhookWindowsHookEx(h)
-            self.tid = 0
-
-
 def start_link(path, pyw, script, ico, aumid="MoonView.Board"):
     """시작 메뉴 바로가기에 바둑판 창과 같은 이름표(AppUserModelID)를 단다 — 작업 표시줄에 고정하면
     윈도우가 이 바로가기(MoonView 아이콘·이름)로 고정한다 (없으면 pythonw 의 파이썬 마크로 고정됨)."""
@@ -5982,13 +5921,15 @@ def spot_norm(raw):
     out = []
     for s in (raw if isinstance(raw, list) else [])[:SPOT_N]:
         try:
+            pcs = s.get("pcs")                             # 이 단추가 누를 PC (아이디 목록) — 없으면 기본: 집 메인 PC(1번)·이 PC 빼고 모두 (12-20)
+            pcs = {"pcs": sorted({str(x)[:64] for x in pcs})[:200]} if isinstance(pcs, list) else {}
             if s.get("cmd") in SPOT_CMD:
-                out.append({"name": str(s.get("name") or SPOT_CMD[s["cmd"]])[:20], "cmd": s["cmd"]})
+                out.append(dict({"name": str(s.get("name") or SPOT_CMD[s["cmd"]])[:20], "cmd": s["cmd"]}, **pcs))
                 continue
             steps = [[round(min(1.0, max(0.0, float(x))), 5), round(min(1.0, max(0.0, float(y))), 5),
                       int(b) if int(b) in (1, 2, 3) else 1, round(min(SPOT_GAP_MAX, max(0.0, float(g))), 2)]
                      for x, y, b, g in s["steps"]]
-            out.append({"name": str(s.get("name") or "")[:20], "steps": steps} if steps else None)
+            out.append(dict({"name": str(s.get("name") or "")[:20], "steps": steps}, **pcs) if steps else None)
         except Exception:
             out.append(None)
     return out + [None] * (SPOT_N - len(out))
@@ -7109,7 +7050,6 @@ def run_view(cfg):
     except Exception as ex:
         log("Moonlight 경고 끄기 실패", repr(ex))
         log("고화질 화질 10000 → 15000")
-    tap = ClickTap()
 
     DK = {"bg": "#1b1e24", "fg": "#e8eaed", "dim": "#9aa0a6", "pill": "#2b2f38", "on": "#3b82f6", "hov": "#363b46"}
 
@@ -7507,133 +7447,11 @@ def run_view(cfg):
         else:
             grid.pack(fill="both", expand=True, padx=4, pady=4)
 
-    # ── 복사 클릭 (12-15 개편 → 바둑판 안으로): 칸마다 오른쪽 위에 늘 있는 작은 단추 —
-    #    한 번 누르면 '따라 누르기'(파랑), 두 번 누르면 '메인'(주황), 다시 누르면 해제. 칸의 다른 곳을 누르면 예전처럼 창이 열린다.
-    #    위 오른쪽 [▶ 복사 클릭 시작] 을 누르면 메인을 1:1 큰 창으로 띄우고, 그 창에서 누르는 자리를 따라 누르기 PC 들이 같이 누른다 ──
-    copy = {"on": False, "ids": set(cfg.get("copy_ids") or []), "main_id": cfg.get("copy_main") or None,
-            "down": set()}
-
+    # ── 복사 클릭(칸 위 [복사]·[모두 따라]·[모두 해제]·[복사 클릭 시작])은 12-20 사용자 지시로 없앰 — 자리 단추가 대신한다 ──
     def copy_skip(a):
-        """복사 클릭에 넣지 않는 PC — 집 메인 PC(중계)·지금 이 PC."""
+        """자리 단추 기본 대상에서 빼는 PC — 집 메인 PC(중계, 보통 1번)·지금 이 PC."""
         ad = a.get("addr") or ""
         return ad and (ad == cfg["hub"] or ad == warm["mine"]) or a["id"].upper() == socket.gethostname().upper()
-
-    def copy_save():
-        if copy["main_id"] not in copy["ids"]:
-            copy["main_id"] = None
-        save_cfg_items({"copy_ids": sorted(copy["ids"]), "copy_main": copy["main_id"] or ""})
-
-    def copy_ok(aid):
-        with lock:
-            a = next((x for x in st["agents"] if x["id"] == aid), None)
-        if not a or copy_skip(a):
-            status.configure(text="이 PC 는 복사 클릭에 넣을 수 없습니다 (집 메인 PC · 지금 이 PC)")
-            hold[0] = time.time() + 3
-            return False
-        return True
-
-    def copy_one(aid):
-        """칸 오른쪽 위 단추 한 번: 안 고름 → 따라 누르기, 따라 누르기·메인 → 해제."""
-        if not copy_ok(aid):
-            return
-        if aid in copy["ids"]:
-            copy["ids"].discard(aid)
-            if copy["main_id"] == aid:
-                copy["main_id"] = None
-        else:
-            copy["ids"].add(aid)
-        copy_save()
-        copy_paint()
-
-    def copy_two(aid):
-        """칸 오른쪽 위 단추 두 번: 메인 (하나만 — 전 메인은 따라 누르기로)."""
-        if not copy_ok(aid):
-            return
-        copy["ids"].add(aid)
-        copy["main_id"] = aid
-        copy_save()
-        copy_paint()
-
-    copy_fr = tk.Frame(tabbar, bg="#2b2d31")               # 위 오른쪽: 복사 클릭 시작·끄기
-    copy_fr.pack(side="right", padx=4)
-
-    def copy_paint():
-        """칸 오른쪽 위 단추(복사 / 따라 누르기 / ★ 메인) 와 위 오른쪽 단추를 지금 상태대로."""
-        with lock:
-            skip = {a["id"] for a in st["agents"] if copy_skip(a)}
-        for k, c in cells.items():
-            tg = c.get("tag")
-            if not tg:
-                continue
-            if k in skip:                                  # 집 메인 PC · 이 PC 는 단추 없음
-                tg.place_forget()
-                continue
-            if k == copy["main_id"]:
-                tg.configure(text=" ★ 메인 ", bg="#ff6a00", fg="#fff")
-            elif k in copy["ids"]:
-                tg.configure(text=" 따라 누르기 ", bg="#1f6feb", fg="#fff")
-            else:
-                tg.configure(text=" 복사 ", bg="#3a3d44", fg="#d0d0d0")
-            tg.place(relx=1.0, x=-3, y=3, anchor="ne")
-        for w in copy_fr.winfo_children():
-            w.destroy()
-        B = lambda t, bg, fn, bold=False: tk.Button(copy_fr, text=t, font=("맑은 고딕", 10, "bold" if bold else "normal"),
-                                                    bg=bg, fg="#fff", relief="flat", padx=12, command=fn)
-        nf = len([i for i in copy_targets() if i != copy["main_id"]])
-        B("모두 따라", "#3a3d44", copy_all).pack(side="left", padx=2, pady=3)
-        B("모두 해제", "#3a3d44", copy_clear).pack(side="left", padx=2, pady=3)
-        if copy["on"]:
-            B("메인 창 다시 열기", "#3a3d44", copy_start).pack(side="left", padx=2, pady=3)
-            B("■ 복사 클릭 끄기 (%d대 켜짐)" % nf, "#ef4444", copy_toggle, True).pack(side="left", padx=2, pady=3)
-        else:
-            B("▶ 복사 클릭 시작", "#16a34a", copy_start, True).pack(side="left", padx=2, pady=3)
-        try:
-            spot_paint()                                   # 자리 단추 띠의 '대상 몇 대' 도 (처음 그릴 땐 아직 없음)
-        except NameError:
-            pass
-
-    def copy_all():
-        with lock:
-            copy["ids"] |= {a["id"] for a in st["agents"] if not copy_skip(a)}
-        copy_save()
-        copy_paint()
-
-    def copy_clear():
-        copy["ids"].clear()
-        copy_save()
-        copy_paint()
-
-    def copy_toggle():
-        copy["on"] = not copy["on"]
-        copy["down"].clear()
-        (tap.start if copy["on"] else tap.stop)()
-        log("복사 클릭", "켬" if copy["on"] else "끔", "메인", copy["main_id"], "따라 누르기", len(copy_targets()) - (1 if copy_main() else 0))
-        copy_paint()
-
-    def copy_start():
-        """메인 PC 를 큰 창으로 띄우고 동시 클릭을 켠다."""
-        m = copy_main()
-        if not m:
-            from tkinter import messagebox
-            messagebox.showinfo("복사 클릭", "먼저 메인 PC 를 고르세요.\n바둑판 칸 오른쪽 위 [복사] 를 두 번 누르면 주황색 '메인'이 됩니다.", parent=root)
-            return
-        if view["tab"] != "grid":
-            show_tab("grid")
-        if not copy["on"]:
-            copy_toggle()
-        else:
-            copy_paint()
-        big_open(m)
-
-    def copy_main():
-        """메인으로 고른 PC (켜져 있을 때만)."""
-        mid = copy["main_id"]
-        with lock:
-            return next((a for a in st["agents"] if mid and a["id"] == mid and a["online"] and not copy_skip(a)), None)
-
-    def copy_targets():
-        with lock:
-            return [a["id"] for a in st["agents"] if a["online"] and a["id"] in copy["ids"] and not copy_skip(a)]
 
     def send_ev(aid, ev):
         s = st["sock"]
@@ -7645,70 +7463,26 @@ def run_view(cfg):
         except Exception:
             pass
 
-    def copy_send(src, t, b, x, y):
-        """src PC 에서 누른 것을 체크한 다른 PC 들에도 (같은 화면 비율 자리)."""
-        if t == "d":
-            copy["down"].add(b)
-        elif b in copy["down"]:
-            copy["down"].discard(b)
-        else:
-            return
-        x, y = round(min(1.0, max(0.0, x)), 5), round(min(1.0, max(0.0, y)), 5)
-        for tid in copy_targets():
-            if tid != src:
-                send_ev(tid, {"t": t, "b": b, "x": x, "y": y})
-
-    def copy_click(wp, x, y):
-        """고화질(Moonlight) 화면에서 누른 클릭 — 그 영상 안의 비율 자리로 바꿔 다른 PC 들에."""
-        import ctypes
-        from ctypes import wintypes
-        u = ctypes.windll.user32
-        b, t = (1 if wp in (0x201, 0x202) else 3), ("d" if wp in (0x201, 0x204) else "u")
-        if t == "d":
-            fg = u.GetForegroundWindow()
-            p = wintypes.DWORD()
-            u.GetWindowThreadProcessId(fg, ctypes.byref(p))
-            addr = next((a for a, pid in opened.items() if pid == p.value), None)
-            sw = addr and MoonKeys.stream_window(p.value)
-            hit = u.GetAncestor(u.WindowFromPoint(wintypes.POINT(x, y)), 2)
-            if not sw or hit != sw:                        # 띠·바둑판 등 다른 창을 누른 것
-                return
-            r, o = wintypes.RECT(), wintypes.POINT(0, 0)
-            u.GetClientRect(sw, ctypes.byref(r))
-            u.ClientToScreen(sw, ctypes.byref(o))
-            vw = min(r.right, r.bottom * 16 / 9)           # Moonlight 는 16:9 영상을 창 가운데에 맞춰 그린다
-            vh = vw * 9 / 16
-            ox, oy = o.x + (r.right - vw) / 2, o.y + (r.bottom - vh) / 2
-            if not vw or not (0 <= (x - ox) / vw <= 1 and 0 <= (y - oy) / vh <= 1):
-                return
-            with lock:
-                src = next((a["id"] for a in st["agents"] if a.get("addr") == addr), None)
-            copy["moon"] = (src, ox, oy, vw, vh)
-        elif not copy.get("moon"):
-            return
-        src, ox, oy, vw, vh = copy["moon"]
-        if src != copy["main_id"]:                         # 메인으로 고른 PC 의 고화질 창에서 누른 것만 따라 누른다
-            return
-        copy_send(src, t, b, (x - ox) / vw, (y - oy) / vh)
-
-    # ── 자리 단추 (12-17 사용자): 위 [자리 단추] 로 접고 펴는 10칸 띠.
+    # ── 자리 단추 (12-17 사용자): 위 [자리 단추] 로 켜고 끄는 10칸 — 12-20 부터 아래 띠가 아니라 위 줄 가운데에 (평소엔 숨김, 실수 방지).
     #    · 빈칸을 누르고 큰 창에서 누를 자리를 차례로 누르면(실제로도 눌림) 그 자리들이 그 칸에 등록 → 누르면 고른 PC 들이 같은 화면 비율 자리를 순서대로 동시에
     #    · 명령 칸: 재시작(컴퓨터 다시 켜기)·리니지M 종료(클라 모두 끄기) — 처음엔 1·2번에
     #    · 칸을 끌어 다른 칸에 놓으면 자리가 바뀐다 · 오른쪽 클릭 = 새로 등록·이름 바꾸기·명령 넣기·지우기
-    #    대상 = '따라 누르기'로 고른 PC, 아무것도 안 골랐으면 켜진 PC 모두 (집 메인 PC·이 PC 는 빼고 — 복사 클릭과 같은 규칙) ──
+    #    대상 = 칸마다 고른 PC (오른쪽 클릭 → 누를 PC 고르기). 안 골랐으면 켜진 PC 모두 (집 메인 PC(1번)·이 PC 는 빼고) ──
     spot = {"list": spot_norm(cfg.get("spots")), "open": bool(cfg.get("spot_open")), "rec": None, "busy": False,
             "btns": [], "drag": None, "mine": isinstance(cfg.get("spots"), list)}
-    spot_fr = tk.Frame(root, bg="#232428")
+    spot_fr = tk.Frame(tabbar, bg="#2b2d31")               # 위 줄 가운데 (켰을 때만)
     spot_tg = tk.Button(tabbar, font=("맑은 고딕", 10, "bold"), relief="flat", padx=12, fg="#fff")
     spot_tg.pack(side="right", padx=2, pady=3)
     SPOT_BG = {"reboot": "#991b1b", "gamequit": "#9a3412"}
 
-    def spot_targets():
-        ids = copy_targets()
-        if ids:
-            return ids, "따라 누르기로 고른 PC"
+    def spot_targets(i):
+        """칸 i 가 누를 켜진 PC 아이디들과 그 설명."""
+        s_ = spot["list"][i] or {}
         with lock:
-            return [a["id"] for a in st["agents"] if a["online"] and not copy_skip(a)], "켜진 PC 모두"
+            if isinstance(s_.get("pcs"), list):
+                pcs = set(s_["pcs"])
+                return [a["id"] for a in st["agents"] if a["online"] and a["id"] in pcs], "고른 PC"
+            return [a["id"] for a in st["agents"] if a["online"] and not copy_skip(a)], "1번(집 메인 PC) 빼고 켜진 PC 모두"
 
     def spot_save():
         save_cfg_items({"spots": spot["list"]})
@@ -7749,10 +7523,11 @@ def run_view(cfg):
         rec, s_ = spot["rec"], spot["list"][i]
         if rec and rec["i"] == i:
             return "● 등록 중 %d개 · 끝내기" % len(rec["steps"]), "#ef4444", "#fff", True
+        n = " · %d대" % len(spot_targets(i)[0]) if s_ else ""
         if s_ and s_.get("cmd"):
-            return "%d %s" % (i + 1, s_["name"]), SPOT_BG[s_["cmd"]], "#fff", True
+            return "%d %s%s" % (i + 1, s_["name"], n), SPOT_BG[s_["cmd"]], "#fff", True
         if s_:
-            return "%d %s" % (i + 1, s_["name"] or "단추"), "#3a3d44", "#fff", True
+            return "%d %s%s" % (i + 1, s_["name"] or "단추", n), "#1f6feb" if isinstance(s_.get("pcs"), list) else "#3a3d44", "#fff", True
         return "%d ＋" % (i + 1), "#2b2d31", "#777", False
 
     def spot_paint():
@@ -7762,12 +7537,9 @@ def run_view(cfg):
             spot_fr.pack_forget()
             return
         if not spot_fr.winfo_manager():
-            spot_fr.pack(side="top", fill="x", after=tabbar)
+            spot_fr.pack(side="left", expand=True)         # 왼쪽 탭과 오른쪽 [자리 단추] 사이 가운데
         for w in spot_fr.winfo_children():
             w.destroy()
-        ids, how = spot_targets()
-        tk.Label(spot_fr, text="%s %d대" % (how, len(ids)), bg="#232428", fg="#9aa0a6",
-                 font=("맑은 고딕", 9), padx=8).pack(side="left")
         spot["btns"] = []
         for i in range(SPOT_N):
             t, bg, fg, bold = spot_look(i)
@@ -7851,7 +7623,9 @@ def run_view(cfg):
         if nm is None:
             spot_say("등록 취소")
         else:
-            spot["list"][rec["i"]] = {"name": nm.strip()[:20], "steps": rec["steps"]}
+            old = spot["list"][rec["i"]] or {}
+            spot["list"][rec["i"]] = dict({"name": nm.strip()[:20], "steps": rec["steps"]},
+                                          **({"pcs": old["pcs"]} if isinstance(old.get("pcs"), list) else {}))   # 고른 PC 는 그대로
             spot_save()
             log("자리 단추 등록", rec["i"] + 1, nm, rec["steps"])
             spot_say("'%s' 등록됨 — 자리 %d개" % (nm.strip(), len(rec["steps"])))
@@ -7876,9 +7650,10 @@ def run_view(cfg):
             spot_say("앞 단추를 누르는 중입니다")
             return
         s_ = spot["list"][i]
-        ids, how = spot_targets()
+        ids, how = spot_targets(i)
         if not ids:
-            messagebox.showinfo("자리 단추", "누를 PC 가 없습니다 (켜진 PC 가 없거나 집 메인 PC·이 PC 뿐입니다).", parent=root)
+            messagebox.showinfo("자리 단추", "누를 PC 가 없습니다 — 고른 PC 가 모두 꺼져 있거나 하나도 안 골랐습니다.\n"
+                                "칸을 오른쪽 클릭 → '누를 PC 고르기' 에서 고르세요.", parent=root)
             return
         with lock:
             ag_ = {a["id"]: a for a in st["agents"]}
@@ -7929,7 +7704,8 @@ def run_view(cfg):
                 spot_paint()
 
         def put(cmd):
-            spot["list"][i] = {"name": SPOT_CMD[cmd], "cmd": cmd}
+            spot["list"][i] = dict({"name": SPOT_CMD[cmd], "cmd": cmd},
+                                   **({"pcs": s_["pcs"]} if s_ and isinstance(s_.get("pcs"), list) else {}))
             spot_save()
             spot_paint()
 
@@ -7943,9 +7719,73 @@ def run_view(cfg):
         m.add_command(label="리니지M 종료 넣기", command=lambda: put("gamequit"))
         if s_:
             m.add_separator()
+            m.add_command(label="누를 PC 고르기…", command=lambda: spot_pick(i))
             m.add_command(label="이름 바꾸기", command=rename)
             m.add_command(label="비우기", command=clear)
         m.tk_popup(e.x_root, e.y_root)
+
+    def spot_pick(i):
+        """칸 i 가 누를 PC 를 체크로 고른다 (12-20 사용자: 1번 단추는 2·3·4번, 2번 단추는 5·6번처럼).
+        처음엔 '기본' — 1번(집 메인 PC)·이 PC 빼고 모두. 저장하면 고른 PC 만 누른다."""
+        s_ = spot["list"][i]
+        if not s_:
+            return
+        with lock:
+            ags = sorted(st["agents"], key=lambda a: (not a["no"], a["no"] or 0, a["name"]))
+            ags = [dict(a) for a in ags]
+        if not ags:
+            spot_say("등록된 PC 가 없습니다")
+            return
+        pcs = set(s_["pcs"]) if isinstance(s_.get("pcs"), list) else None
+        d = tk.Toplevel(root, bg="#1b1e24")
+        d.title("%d번 '%s' — 누를 PC 고르기" % (i + 1, s_["name"]))
+        d.transient(root)
+        d.resizable(False, False)
+        tk.Label(d, text="이 단추를 누르면 체크한 PC 들만 함께 누릅니다.", bg="#1b1e24", fg="#e8eaed",
+                 font=("맑은 고딕", 10)).pack(anchor="w", padx=12, pady=(10, 4))
+        box = tk.Frame(d, bg="#1b1e24")
+        box.pack(padx=12, pady=4)
+        var = {}
+        rows = (len(ags) + 2) // 3                         # 세 줄로 나눠 세로로 채운다 (번호 순서대로 위→아래)
+        for k, a in enumerate(ags):
+            on = (a["id"] in pcs) if pcs is not None else not copy_skip(a)
+            v = tk.BooleanVar(value=on)
+            var[a["id"]] = v
+            t = ("%d " % a["no"] if a["no"] else "") + a["name"][:18] + ("" if a["online"] else " (꺼짐)")
+            if copy_skip(a):
+                t += " ⚠집 메인/이 PC"
+            tk.Checkbutton(box, text=t, variable=v, bg="#1b1e24", fg="#e8eaed", selectcolor="#2b2f38",
+                           activebackground="#1b1e24", activeforeground="#fff", font=("맑은 고딕", 10),
+                           anchor="w", width=30).grid(row=k % rows, column=k // rows, sticky="w")
+        bar_ = tk.Frame(d, bg="#1b1e24")
+        bar_.pack(fill="x", padx=12, pady=(6, 10))
+        BB = lambda t, fn, bg="#3a3d44": tk.Button(bar_, text=t, command=fn, bg=bg, fg="#fff", relief="flat",
+                                                   font=("맑은 고딕", 10), padx=10).pack(side="left", padx=3)
+
+        def set_all(on):
+            for a in ags:
+                var[a["id"]].set(on and not copy_skip(a))
+
+        def save(default=False):
+            if default:
+                s_.pop("pcs", None)
+                log("자리 단추 PC 고르기", i + 1, s_["name"], "기본으로")
+            else:
+                s_["pcs"] = sorted(k for k, v in var.items() if v.get())
+                log("자리 단추 PC 고르기", i + 1, s_["name"], len(s_["pcs"]), "대")
+            spot_save()
+            spot_paint()
+            d.destroy()
+        BB("모두 체크 (1번 빼고)", lambda: set_all(True))
+        BB("모두 빼기", lambda: set_all(False))
+        BB("기본으로 되돌리기", lambda: save(True))
+        tk.Button(bar_, text="취소", command=d.destroy, bg="#3a3d44", fg="#fff", relief="flat",
+                  font=("맑은 고딕", 10), padx=12).pack(side="right", padx=3)
+        tk.Button(bar_, text="저장", command=save, bg="#ff6a00", fg="#fff", relief="flat",
+                  font=("맑은 고딕", 10, "bold"), padx=16).pack(side="right", padx=3)
+        d.update_idletasks()
+        d.geometry("+%d+%d" % (root.winfo_rootx() + 80, root.winfo_rooty() + 80))
+        d.grab_set()
 
     spot_paint()
 
@@ -11202,8 +11042,6 @@ def run_view(cfg):
                         send_msg(s, T_INPUT, json.dumps(ev).encode("utf-8"))
             except Exception:
                 pass
-            if copy["on"] and big["aid"] == copy["main_id"] and ev.get("t") in ("d", "u") and "x" in ev and not big.get("crop"):   # [메인 복사] 메인 창에서 누른 것만
-                copy_send(big["aid"], ev["t"], ev.get("b"), ev["x"], ev["y"])
 
     def release_all():
         """창을 떠나거나 닫을 때 누르고 있던 키·버튼을 떼 준다 (상대 PC 에서 눌린 채로 남지 않게)."""
@@ -11974,13 +11812,6 @@ def run_view(cfg):
                 pass
         while mk.q:                                        # Moonlight 화면에서 누른 단축키
             hot(mk.q.popleft(), "moon", True)
-        while tap.q:                                       # [메인 복사] 켜졌을 때 누른 클릭
-            try:
-                ev = tap.q.popleft()
-                if copy["on"]:
-                    copy_click(*ev)
-            except Exception as ex:
-                log("메인 복사 오류", repr(ex))
         big_tick()
         try:
             moon_cursor_tick()
@@ -12021,17 +11852,14 @@ def run_view(cfg):
             cap = tk.Label(fr, text=txt, bg="#000", fg="#fff" if a["online"] else "#888",
                            font=("맑은 고딕", 10, "bold"))
             cap.place(x=2, y=2)
-            tag = tk.Label(fr, text="", fg="#fff", font=("맑은 고딕", 10, "bold"), cursor="hand2")   # 복사 클릭 단추 (오른쪽 위, 늘)
-            tag.bind("<Button-1>", lambda e, k=a["id"]: copy_one(k))          # 한 번 = 따라 누르기 / 해제
-            tag.bind("<Double-Button-1>", lambda e, k=a["id"]: copy_two(k))   # 두 번 = 메인
             for w in (lbl, cap):                           # 칸의 다른 곳은 예전 그대로 (두 번 누르면 창이 열림)
                 w.bind("<Enter>", lambda e, k=a["id"]: hover_enter(k))
                 w.bind("<Leave>", lambda e: hover_leave())
                 w.bind("<Button-1>", lambda e, k=a["id"]: tile_click(k))
                 w.bind("<Double-Button-1>", lambda e, k=a["id"]: None if cfg.get("one_click", False) else zoom_up(k))
                 w.bind("<Button-3>", lambda e, k=a["id"]: pc_menu(e, k))
-            cells[a["id"]] = {"frame": fr, "lbl": lbl, "photo": blank, "cw": cw, "ch": ch, "tag": tag}
-        copy_paint()
+            cells[a["id"]] = {"frame": fr, "lbl": lbl, "photo": blank, "cw": cw, "ch": ch}
+        spot_paint()                                       # 자리 단추의 '몇 대' 도 새 PC 목록으로
 
     ready = {}                                             # 뒤에서 풀고 칸 크기로 줄여 둔 작은 그림 — 바둑판(Tk)은 붙이기만
 
@@ -12124,8 +11952,7 @@ def run_view(cfg):
             status.configure(text="접속 %d대 / 등록 %d대%s   ·   중계 %s:%s   ·   %s" % (
                 on, total, "   ·   고화질 준비 %d/%d" % (warm["ready"], warm["total"]) if cfg["warm"] else "",
                 cfg["hub"], cfg["port"],
-                "연결됨" if st["conn"] else "중계에 연결 안 됨 — 다시 시도 중")
-                + ("   ·   ● 복사 클릭 켜짐 (%d대)" % len(copy_targets()) if copy["on"] else ""))
+                "연결됨" if st["conn"] else "중계에 연결 안 됨 — 다시 시도 중"))
         root.after(100, tick)                              # 작은 그림이 1초 4장까지 오니 0.1초마다 붙인다
 
     threading.Thread(target=net, daemon=True).start()

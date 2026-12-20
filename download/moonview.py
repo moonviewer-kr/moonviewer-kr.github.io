@@ -82,7 +82,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.202"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.203"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.200"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -11778,7 +11778,7 @@ def run_view(cfg):
         mcur["shape"][big["aid"]] = path                   # Moonlight 로 넘어가도 이 모양을 쓰게
 
     # ── Moonlight 화면의 마우스: 원격이 영상에 그려 보내는 마우스는 영상만큼 늦다 (누르는 자리와 어긋남) ──
-    #    → Moonlight 가 맨 앞이 되면 한 번 Ctrl+Alt+Shift+C(내 마우스 바로 보이기) · N(원격 마우스 숨기기)를 누르고,
+    #    → (설정 moon_auto_cursor_keys 를 켰을 때만) Moonlight 가 맨 앞이 되면 한 번 Ctrl+Alt+Shift+C(내 마우스 바로 보이기) · N(원격 마우스 숨기기)를 누르고,
     #      내 마우스 화살표를 그 PC 의 게임 마우스 모양으로 잠시 바꿔 둔다 (Moonlight 에서 벗어나면 원래대로)
     mcur = {"shape": {}, "keys": set(), "front": {}, "on": None}
 
@@ -11801,7 +11801,8 @@ def run_view(cfg):
         now = time.time()
         t0 = mcur["front"].setdefault(pid, now)
         busy = any(u.GetAsyncKeyState(b) & 0x8000 for b in (0x01, 0x02, 0x04))   # 마우스를 누르고 있으면 기다림
-        if pid not in mcur["keys"] and now - t0 > 0.4 and not busy:   # 화면이 붙고 조금 뒤 한 번만 (다시 누르면 꺼지므로)
+        # 기본은 끔 (12-20): Moonlight 가 이 조합을 단축키로 못 알아들으면 키가 그대로 원격 PC 로 넘어가 거기서 눌렸다
+        if cfg.get("moon_auto_cursor_keys", False) and pid not in mcur["keys"] and now - t0 > 0.4 and not busy:   # 화면이 붙고 조금 뒤 한 번만 (다시 누르면 꺼지므로)
             mcur["keys"].add(pid)
             for key in (0x43, 0x4E):                        # C, N
                 for vk in (0x11, 0x12, 0x10, key):

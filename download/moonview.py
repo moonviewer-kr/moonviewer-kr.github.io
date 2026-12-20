@@ -82,7 +82,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.206"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.207"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.200"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -7475,6 +7475,16 @@ def run_view(cfg):
     spot_tg.pack(side="right", padx=2, pady=3)
     SPOT_BG = {"reboot": "#991b1b", "gamequit": "#9a3412"}
     SPOT_GAP_PX = 56                                       # 15번 칸과 [자리 단추] 사이 — 빈칸 하나쯤
+    SPOT_COLORS = ["#2563eb", "#16a34a", "#9333ea", "#0891b2", "#b7791f", "#db2777", "#1e3a8a",   # 1~13번 칸마다 다른 색 (12-20 사용자)
+                   "#65a30d", "#c026d3", "#0f766e", "#78716c", "#4d7c0f", "#facc15"]          # 파랑·초록·보라·청록·겨자·분홍·남색·연두·자홍·진청록·회갈·올리브·노랑(검은 글씨)
+
+    def spot_color(i, dim=False):
+        """칸 i 의 색 — 빈칸은 같은 색을 어둡게 (번호 자리 색은 보이게)."""
+        c = SPOT_COLORS[i] if i < len(SPOT_COLORS) else "#3a3d44"
+        if not dim:
+            return c
+        r, g, b = (int(c[k:k + 2], 16) for k in (1, 3, 5))
+        return "#%02x%02x%02x" % tuple(int(v * 0.35 + w * 0.65) for v, w in ((r, 0x2b), (g, 0x2d), (b, 0x31)))
 
     def spot_targets(i):
         """칸 i 가 누를 켜진 PC 아이디들과 그 설명."""
@@ -7528,8 +7538,8 @@ def run_view(cfg):
         if s_ and s_.get("cmd"):
             return "%d %s%s" % (i + 1, s_["name"], n), SPOT_BG[s_["cmd"]], "#fff", True
         if s_:
-            return "%d %s%s" % (i + 1, s_["name"] or "단추", n), "#1f6feb" if isinstance(s_.get("pcs"), list) else "#3a3d44", "#fff", True
-        return "%d ＋" % (i + 1), "#2b2d31", "#777", False
+            return "%d %s%s" % (i + 1, s_["name"] or "단추", n), spot_color(i), "#111" if spot_color(i) == "#facc15" else "#fff", True
+        return "%d ＋" % (i + 1), spot_color(i, True), "#aaa", False
 
     def spot_paint():
         spot_tg.configure(text="자리 단추 " + ("▴" if spot["open"] else "▾"), bg="#ff6a00" if spot["open"] else "#3a3d44",

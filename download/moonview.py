@@ -82,7 +82,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.203"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.204"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.200"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -11373,6 +11373,7 @@ def run_view(cfg):
 
     def big_open(a):
         big["olog_t"] = time.time()
+        big["open_t"] = time.time()                        # 여는 클릭이 새 화면으로 따라 들어가지 않게 (on_down)
         if big["win"] and big["aid"] == a["id"]:           # 이미 열려 있으면 앞으로만
             big["win"].deiconify()
             big["win"].lift()
@@ -11549,6 +11550,18 @@ def run_view(cfg):
         def on_down(e):
             lbl.focus_set()
             p = pos(e)
+            dt = time.time() - big.get("open_t", 0.0)
+            if p and e.num in BTN and dt < 2.0:            # 화면을 연 더블클릭이 새 화면에 '누름'으로 들어가 그 PC 게임을 눌렀다 (12-20)
+                try:                                       # 바둑판이 바쁘면 여는 클릭이 늦게 처리돼, 손은 이미 뗐는데 새 화면이 누름을 받았다
+                    u_ = ctypes.windll.user32
+                    sw = bool(u_.GetSystemMetrics(23))
+                    vk = {1: 0x02 if sw else 0x01, 2: 0x04, 3: 0x01 if sw else 0x02}.get(e.num)
+                    held = bool(vk and u_.GetAsyncKeyState(vk) & 0x8000)
+                except Exception:
+                    held = True
+                if dt < 0.4 or not held:
+                    log("조작 누름 버림 — 화면을 연 클릭이 따라옴", e.num, big.get("name", ""), "%.2f초" % dt)
+                    return
             if p and e.num in BTN:
                 big["btns"].add(e.num)
                 send_input(t="d", b=e.num, x=p[0], y=p[1])

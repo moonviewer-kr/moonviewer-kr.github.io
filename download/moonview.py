@@ -75,14 +75,14 @@ FILE_CHUNK = 512 * 1024
 T_VID = 16                  # TCP 화면 (리모트티 방식): 중계 → 수신 "보내기 시작"(JSON) / 수신 → 중계 → 바둑판 H.264 한 장씩
 T_RENAME = 18                # 바둑판 → 중계: PC 번호·이름 바꾸기 {"set":[{id,no,name}], "reset":[id]} — 중계가 기억한다 (12-14)
 T_VINFO = 17                # 수신 → 바둑판: TCP 화면 압축기 이름·크기 (JSON)
-T_SPOT = 20                 # 자리 단추 10칸: 바둑판 → 중계 (바꿈) / 중계 → 모든 바둑판 — 같은 아이디(같은 중계) 바둑판끼리 함께 (12-18)
+T_SPOT = 20                 # 자리 단추 15칸: 바둑판 → 중계 (바꿈) / 중계 → 모든 바둑판 — 같은 아이디(같은 중계) 바둑판끼리 함께 (12-18)
 T_CLIP = 19                 # 수신 → 중계 → 그 PC 를 크게 보는 바둑판: 그 PC 에서 복사한 글 (반대로는 T_INPUT {"t":"clip"}) — PC 사이 복사·붙여넣기 (12-15)
 VID_MIN = "20261210.59"     # 이 버전부터 수신 PC 가 TCP 화면을 보낼 수 있다
 FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받을 수 있다
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.205"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.206"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.200"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -5906,7 +5906,7 @@ class MoonKeys:
             pass
 
 
-SPOT_N, SPOT_GAP_MIN, SPOT_GAP_MAX = 10, 0.3, 5.0     # 자리 단추 칸 수 · 자리 사이 기다림(초) 한도
+SPOT_N, SPOT_GAP_MIN, SPOT_GAP_MAX = 15, 0.3, 5.0     # 자리 단추 칸 수 (12-20 10 → 15) · 자리 사이 기다림(초) 한도
 SPOT_CMD_VER = "20261210.197"                         # 게임 PC 가 재시작·리니지M 종료 명령을 아는 버전
 
 
@@ -5914,7 +5914,7 @@ SPOT_CMD = {"reboot": "재시작", "gamequit": "리니지M 종료"}   # 누르�
 
 
 def spot_norm(raw):
-    """moonview.json 의 자리 단추 10칸 — 누르기 칸 {name, steps:[[x, y, 단추, 앞 자리와의 초], ...]},
+    """moonview.json 의 자리 단추 15칸 — 누르기 칸 {name, steps:[[x, y, 단추, 앞 자리와의 초], ...]},
     명령 칸 {name, cmd: reboot|gamequit}, 빈칸 None. 처음(저장 없음)엔 1 재시작 · 2 리니지M 종료. 망가진 칸은 빈칸으로."""
     if raw is None:
         raw = [{"name": SPOT_CMD["reboot"], "cmd": "reboot"}, {"name": SPOT_CMD["gamequit"], "cmd": "gamequit"}]
@@ -7463,17 +7463,18 @@ def run_view(cfg):
         except Exception:
             pass
 
-    # ── 자리 단추 (12-17 사용자): 위 [자리 단추] 로 켜고 끄는 10칸 — 12-20 부터 아래 띠가 아니라 위 줄 가운데에 (평소엔 숨김, 실수 방지).
+    # ── 자리 단추 (12-17 사용자): 위 [자리 단추] 로 켜고 끄는 15칸 — 12-20 부터 아래 띠가 아니라 위 줄 오른쪽 [자리 단추] 옆에 (평소엔 숨김, 실수 방지).
     #    · 빈칸을 누르고 큰 창에서 누를 자리를 차례로 누르면(실제로도 눌림) 그 자리들이 그 칸에 등록 → 누르면 고른 PC 들이 같은 화면 비율 자리를 순서대로 동시에
     #    · 명령 칸: 재시작(컴퓨터 다시 켜기)·리니지M 종료(클라 모두 끄기) — 처음엔 1·2번에
     #    · 칸을 끌어 다른 칸에 놓으면 자리가 바뀐다 · 오른쪽 클릭 = 새로 등록·이름 바꾸기·명령 넣기·지우기
     #    대상 = 칸마다 고른 PC (오른쪽 클릭 → 누를 PC 고르기). 안 골랐으면 켜진 PC 모두 (집 메인 PC(1번)·이 PC 는 빼고) ──
     spot = {"list": spot_norm(cfg.get("spots")), "open": bool(cfg.get("spot_open")), "rec": None, "busy": False,
             "btns": [], "drag": None, "mine": isinstance(cfg.get("spots"), list)}
-    spot_fr = tk.Frame(tabbar, bg="#2b2d31")               # 위 줄 가운데 (켰을 때만)
+    spot_fr = tk.Frame(tabbar, bg="#2b2d31")               # 위 줄 오른쪽 (켰을 때만)
     spot_tg = tk.Button(tabbar, font=("맑은 고딕", 10, "bold"), relief="flat", padx=12, fg="#fff")
     spot_tg.pack(side="right", padx=2, pady=3)
     SPOT_BG = {"reboot": "#991b1b", "gamequit": "#9a3412"}
+    SPOT_GAP_PX = 56                                       # 15번 칸과 [자리 단추] 사이 — 빈칸 하나쯤
 
     def spot_targets(i):
         """칸 i 가 누를 켜진 PC 아이디들과 그 설명."""
@@ -7537,20 +7538,53 @@ def run_view(cfg):
             spot_fr.pack_forget()
             return
         if not spot_fr.winfo_manager():
-            spot_fr.pack(side="left", expand=True)         # 왼쪽 탭과 오른쪽 [자리 단추] 사이 가운데
+            spot_fr.pack(side="right", padx=(0, SPOT_GAP_PX))   # 오른쪽 [자리 단추] 왼쪽에, 15번과 한 칸쯤 띄워서 (12-20 사용자)
         for w in spot_fr.winfo_children():
             w.destroy()
         spot["btns"] = []
         for i in range(SPOT_N):
             t, bg, fg, bold = spot_look(i)
             b = tk.Label(spot_fr, text=t, font=("맑은 고딕", 10, "bold" if bold else "normal"), bg=bg, fg=fg,
-                         padx=10, pady=3, cursor="hand2")     # Label: 누르기·끌기를 직접 받는다 (Button 은 끌다 놓으면 눌림으로 친다)
+                         padx=8, pady=3, cursor="hand2")      # Label: 누르기·끌기를 직접 받는다 (Button 은 끌다 놓으면 눌림으로 친다)
             b.bind("<ButtonPress-1>", lambda e, k=i: spot_press(e, k))
             b.bind("<B1-Motion>", spot_drag)
             b.bind("<ButtonRelease-1>", spot_release)
             b.bind("<Button-3>", lambda e, k=i: spot_menu(e, k))
             b.pack(side="left", padx=2, pady=3)
             spot["btns"].append(b)
+        spot["fit_w"] = 0
+        spot_fit()
+
+    def spot_short(i, lv):
+        """좁은 화면에서 칸 글 줄이기 — 1: '· 몇 대' 뺌 · 2: 이름 5자 · 3: 이름 3자."""
+        t = spot_look(i)[0]
+        if lv < 1 or t.startswith("●"):
+            return t
+        if t.endswith("대") and " · " in t:
+            t = t.rsplit(" · ", 1)[0]
+        if lv >= 2 and " " in t:
+            no, nm = t.split(" ", 1)
+            k = 5 if lv == 2 else 3
+            t = no + " " + (nm[:k] + "…" if len(nm) > k else nm)
+        return t
+
+    def spot_fit(e=None):
+        """15칸이 위 줄에 다 들어가게 — 모자라면 글을 줄인다 (12-20 10 → 15칸, 좁은 화면에서 왼쪽 칸이 잘렸다)."""
+        if not spot["open"] or not spot["btns"]:
+            return
+        tw = tabbar.winfo_width()
+        if tw < 300 or tw == spot.get("fit_w"):
+            return
+        spot["fit_w"] = tw
+        avail = tw - SPOT_GAP_PX - sum(w.winfo_reqwidth() + 8 for w in tabbar.winfo_children() if w is not spot_fr and w.winfo_manager())
+        for lv in range(4):
+            for i, b in enumerate(spot["btns"]):
+                b.configure(text=spot_short(i, lv), padx=8 if lv < 2 else 4)
+            spot_fr.update_idletasks()
+            if spot_fr.winfo_reqwidth() <= avail:
+                break
+
+    tabbar.bind("<Configure>", spot_fit, add="+")           # 창 크기를 바꾸면 다시 맞춤
 
     def spot_fold():
         spot["open"] = not spot["open"]

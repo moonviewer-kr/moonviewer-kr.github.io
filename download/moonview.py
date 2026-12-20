@@ -82,7 +82,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.207"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.208"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.200"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -5950,17 +5950,55 @@ def spot_rec_add(rec, x, y, b, now):
     rec["t"] = now
 
 
-def spot_play(steps, targets, send, sleep=time.sleep):
-    """자리 단추 실행 — 자리마다 (앞 자리와의 시간만큼 기다린 뒤) 고른 PC 모두에 같은 비율 자리로 누름·뗌. 누른 횟수를 돌려준다."""
-    n = 0
-    for x, y, b, gap in steps:
-        if gap:
-            sleep(gap)
-        for tid in targets:
-            send(tid, {"t": "d", "b": b, "x": x, "y": y, "abs": 1})
-        sleep(0.06)
-        for tid in targets:
-            send(tid, {"t": "u", "b": b, "x": x, "y": y, "abs": 1})
+SPOT_STAG = (1.0, 5.0)    # 자리 단추: PC 마다 차례로, 앞 PC 와 1~5초 랜덤 간격 (12-20 사용자 — 21대면 약 1분)
+
+
+def spot_plan(steps, targets, rnd=None):
+    """PC 순서를 섞고 앞 PC 와 1~5초 랜덤 간격으로 시작 — 각 PC 는 등록한 자리들을 등록한 간격대로.
+    (시각(초), PC, 누름/뗌) 을 시각 순으로, 그리고 섞은 PC 순서를 돌려준다."""
+    import random
+    rnd = rnd or random.SystemRandom()
+    order = list(targets)
+    rnd.shuffle(order)
+    plan, start = [], 0.0
+    for k, tid in enumerate(order):
+        if k:
+            start += rnd.uniform(*SPOT_STAG)
+        t = start
+        for x, y, b, gap in steps:
+            t += gap
+            plan.append((round(t, 3), k, tid, {"t": "d", "b": b, "x": x, "y": y, "abs": 1}))
+            plan.append((round(t + 0.06, 3), k, tid, {"t": "u", "b": b, "x": x, "y": y, "abs": 1}))
+    plan.sort(key=lambda p: (p[0], p[1]))
+    return [(t, tid, ev) for t, _, tid, ev in plan], order
+
+
+def spot_play(steps, targets, send, sleep=time.sleep, rnd=None, stop=lambda: False, on_pc=None):
+    """자리 단추 실행 — PC 마다 1~5초 랜덤 간격으로 차례로 같은 비율 자리를 누름·뗌. 누른 횟수를 돌려준다.
+    stop() 이 참이 되면 거기서 멈춘다 (누른 것은 떼고). on_pc(몇 번째, 전체) = 그 PC 를 누르기 시작할 때."""
+    plan, order = spot_plan(steps, targets, rnd)
+    n, now, begun, down = 0, 0.0, set(), {}
+    for t, tid, ev in plan:
+        while t > now:                                     # 기다리면서도 멈춤을 본다
+            if stop():
+                for (tid_, b_), ev_ in down.items():       # 누른 채 남기지 않게
+                    send(tid_, dict(ev_, t="u"))
+                return n
+            d = min(0.2, t - now)
+            sleep(d)
+            now += d
+        if tid not in begun:
+            begun.add(tid)
+            if on_pc:
+                try:                                       # 진행 표시가 실패해도 누르기는 계속
+                    on_pc(len(begun), len(order))
+                except Exception:
+                    pass
+        send(tid, ev)
+        if ev["t"] == "d":
+            down[(tid, ev["b"])] = ev
+        else:
+            down.pop((tid, ev["b"]), None)
             n += 1
     return n
 
@@ -7691,7 +7729,9 @@ def run_view(cfg):
     def spot_run(i):
         from tkinter import messagebox
         if spot["busy"]:
-            spot_say("앞 단추를 누르는 중입니다")
+            if messagebox.askyesno("자리 단추", "앞 단추를 차례로 누르는 중입니다.\n멈출까요?", parent=root):
+                spot["stop"] = True
+                spot_say("멈추는 중…")
             return
         s_ = spot["list"][i]
         ids, how = spot_targets(i)
@@ -7717,20 +7757,24 @@ def run_view(cfg):
             log("자리 단추 명령", i + 1, cmd, len(ids), "대", how)
             spot_say("'%s' 보냄 (%d대)" % (s_["name"], len(ids)), 6)
             return
-        secs = sum(g for _, _, _, g in s_["steps"])
-        if not messagebox.askyesno("자리 단추", "'%s' 를 %d대에서 동시에 누를까요?\n(%s: %s)\n\n자리 %d개 · 약 %.0f초" % (
-                s_["name"], len(ids), how, names, len(s_["steps"]), secs), parent=root):
+        secs = sum(g for _, _, _, g in s_["steps"]) + (len(ids) - 1) * sum(SPOT_STAG) / 2
+        if not messagebox.askyesno("자리 단추", "'%s' 를 %d대에서 누를까요?\n(%s: %s)\n\nPC 마다 %.0f~%.0f초 랜덤 간격으로 한 대씩 차례로 누릅니다.\n자리 %d개 · 다 누르기까지 약 %.0f초\n(누르는 중에 자리 단추를 다시 누르면 멈출 수 있습니다)" % (
+                s_["name"], len(ids), how, names, SPOT_STAG[0], SPOT_STAG[1], len(s_["steps"]), secs), parent=root):
             return
-        spot["busy"] = True
-        log("자리 단추 누름", i + 1, s_["name"], len(ids), "대", how)
-        spot_say("'%s' 누르는 중… (%d대)" % (s_["name"], len(ids)), 60)
+        spot["busy"], spot["stop"] = True, False
+        log("자리 단추 누름", i + 1, s_["name"], len(ids), "대", how, "차례로 %.0f~%.0f초" % SPOT_STAG)
+        spot_say("'%s' 누르는 중… (0/%d대)" % (s_["name"], len(ids)), 600)
 
         def go():
+            n = 0
             try:
-                spot_play(s_["steps"], ids, send_ev)
+                n = spot_play(s_["steps"], ids, send_ev, stop=lambda: spot["stop"],
+                              on_pc=lambda k, t: root.after(0, lambda: spot_say("'%s' 누르는 중… (%d/%d대)" % (s_["name"], k, t), 600)))
             finally:
                 spot["busy"] = False
-                root.after(0, lambda: spot_say("'%s' 다 눌렀습니다 (%d대)" % (s_["name"], len(ids))))
+                stopped = spot["stop"]
+                log("자리 단추", "멈춤" if stopped else "다 누름", i + 1, s_["name"], "누른 횟수", n)
+                root.after(0, lambda: spot_say("'%s' %s (%d대)" % (s_["name"], "멈췄습니다" if stopped else "다 눌렀습니다", len(ids))))
         threading.Thread(target=go, daemon=True).start()
 
     def spot_menu(e, i):

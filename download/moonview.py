@@ -82,8 +82,8 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.213"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
-AGENT_VER = "20261210.213"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
+VERSION = "20261210.215"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+AGENT_VER = "20261210.214"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
 
@@ -2430,6 +2430,7 @@ def vid_send(cfg, req):
             import av
             inp = None
             cpu = pyx_now() or cpu                         # 그래픽 메모리 첫 재기(0.5초)를 미리 받기 때 해 둔다 — 넘기는 순간에 재면 0.5초 멈춤
+            dx_release()                                   # 칸 그림 DXGI 를 먼저 내려놓는다 (한 프로그램에 하나뿐, 12-21)
             input_desk()
             try:
                 for i in range(8):                         # 방금 닫은 찍기가 아직 안 풀렸으면 잠깐 기다렸다 다시
@@ -3509,19 +3510,43 @@ class DxGrab:
         self.stage, self.srv, self.mip, self.dup, self.ctx, self.dev = {}, None, None, None, None, None
 
 
-_DX = {"g": None, "next": 0.0, "why": ""}
+_DX = {"g": None, "next": 0.0, "why": "", "hold": 0.0, "lock": __import__("threading").Lock()}
+
+
+def dx_release(sec=5.0):
+    """큰 창 찍기(PyAV ddagrab)가 열리기 전에 칸 그림용 DXGI 를 내려놓는다 — 한 프로그램에 DXGI 복제는 하나뿐이라
+    칸 그림이 쥐고 있으면 큰 창 찍기가 'Invalid argument' 로 3초마다 실패·재시작해 1:1 창이 깜빡이고 1초 7장으로 멈칫거렸다 (12-21 2.13 no14)."""
+    _DX["hold"] = time.time() + sec
+    with _DX["lock"]:
+        g = _DX["g"]
+        _DX["g"] = None
+        if g is not None:
+            try:
+                g.close()
+            except Exception:
+                pass
+
+
+class _DxYield(Exception):
+    pass
 
 
 def grab_thumb(tw, use_dx=True):
     """바둑판 칸 그림 — 그래픽카드(DXGI)로 찍고 줄임: 화면 갱신을 안 붙잡아 게임이 안 멈칫하고 CPU 도 1/5 (12-21 실측:
     4K 에서 GDI 65ms·화면 멈춤 최대 56ms → DXGI 6.5ms·멈춤 없음). 안 되면(잠금 화면·HDR 등) 예전 GDI, 15초 뒤 다시 해 본다.
     한 프로그램에 DXGI 복제는 하나만 되므로 칸 그림에만 쓴다 (큰 창 첫 화면은 GDI 그대로)."""
-    if use_dx and time.time() >= _DX["next"]:
+    now = time.time()
+    if use_dx and not VID_DDA[0] and now >= _DX["hold"] and now >= _DX["next"]:   # 큰 창 찍기가 열려 있으면 그쪽에 양보 (GDI)
         try:
-            if _DX["g"] is None:
-                _DX["g"] = DxGrab()
-                log("칸 그림 찍기: 그래픽카드(DXGI)", "%dx%d" % (_DX["g"].W, _DX["g"].H))
-            return _DX["g"].grab(tw)
+            with _DX["lock"]:
+                if VID_DDA[0] or time.time() < _DX["hold"]:
+                    raise _DxYield()
+                if _DX["g"] is None:
+                    _DX["g"] = DxGrab()
+                    log("칸 그림 찍기: 그래픽카드(DXGI)", "%dx%d" % (_DX["g"].W, _DX["g"].H))
+                return _DX["g"].grab(tw)
+        except _DxYield:
+            pass
         except Exception as e:
             try:
                 if _DX["g"] is not None:
@@ -11905,6 +11930,10 @@ def run_view(cfg):
     def big_open(a):
         big["olog_t"] = time.time()
         big["open_t"] = time.time()                        # 여는 클릭이 새 화면으로 따라 들어가지 않게 (on_down)
+        try:
+            big["open_tick"] = __import__("ctypes").windll.kernel32.GetTickCount() & 0xFFFFFFFF   # 연 순간 (윈도우 입력 시각과 같은 시계)
+        except Exception:
+            big["open_tick"] = None
         if big["win"] and big["aid"] == a["id"]:           # 이미 열려 있으면 앞으로만
             big["win"].deiconify()
             big["win"].lift()
@@ -12082,16 +12111,15 @@ def run_view(cfg):
             lbl.focus_set()
             p = pos(e)
             dt = time.time() - big.get("open_t", 0.0)
-            if p and e.num in BTN and dt < 2.0:            # 화면을 연 더블클릭이 새 화면에 '누름'으로 들어가 그 PC 게임을 눌렀다 (12-20)
-                try:                                       # 바둑판이 바쁘면 여는 클릭이 늦게 처리돼, 손은 이미 뗐는데 새 화면이 누름을 받았다
-                    u_ = ctypes.windll.user32
-                    sw = bool(u_.GetSystemMetrics(23))
-                    vk = {1: 0x02 if sw else 0x01, 2: 0x04, 3: 0x01 if sw else 0x02}.get(e.num)
-                    held = bool(vk and u_.GetAsyncKeyState(vk) & 0x8000)
+            ot = big.get("open_tick")
+            if p and e.num in BTN and dt < 2.0 and ot is not None:   # 화면을 연 더블클릭이 새 화면에 '누름'으로 들어가는 것만 막는다 (12-20)
+                try:                                       # 12-21: 예전엔 연 뒤 0.4초 안·손 뗀 누름을 다 버려 사용자의 진짜 첫 클릭이 매번 씹혔다 (하루 18번)
+                    mt = ctypes.windll.user32.GetMessageTime() & 0xFFFFFFFF   # 이 누름을 손으로 누른 시각
+                    early = ((mt - ot) & 0xFFFFFFFF) > 0x7FFFFFFF            # 창을 열기 전에 누른 것
                 except Exception:
-                    held = True
-                if dt < 0.4 or not held:
-                    log("조작 누름 버림 — 화면을 연 클릭이 따라옴", e.num, big.get("name", ""), "%.2f초" % dt)
+                    early = False
+                if early:
+                    log("조작 누름 버림 — 화면을 열기 전에 누른 클릭", e.num, big.get("name", ""), "%.2f초" % dt)
                     return
             if p and e.num in BTN:
                 big["btns"].add(e.num)

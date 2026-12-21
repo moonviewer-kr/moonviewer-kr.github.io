@@ -82,8 +82,8 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.216"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
-AGENT_VER = "20261210.216"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
+VERSION = "20261210.217"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+AGENT_VER = "20261210.217"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
 
@@ -3469,6 +3469,14 @@ class DxGrab:
             raise OSError("첫 장을 못 받음")
         if hr < 0:
             raise OSError("AcquireNextFrame 0x%08X" % (hr & 0xFFFFFFFF))   # 잠금 화면·화면 모드 바뀜 등 — 새로 열어야 함
+        if int.from_bytes(bytes(info)[:8], "little", signed=True) == 0:   # LastPresentTime 0 = 새로 그려진 화면이 없음 (마우스만 움직임·막 연 첫 장)
+            self._rel(res)                                 # 막 연 첫 장은 아직 안 그려진 검은 그림 — 칸이 검게 됐다 돌아오던 원인 (12-21 2.16)
+            self._call(self.dup, 14, c.c_long)
+            if lv in self.last:
+                return self.last[lv]
+            img = grab_scaled(int(tw))                     # 첫 장은 예전 방식으로 채우고, 화면이 바뀌면 그때부터 DXGI 그림
+            self.last = {lv: img}
+            return img
         try:
             tex = self._qi(res, "6f15aaf2-d208-4e89-9ab4-489535d34f9c")
             try:

@@ -82,7 +82,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.211"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.212"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.200"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -7564,7 +7564,7 @@ def run_view(cfg):
     #    대상 = 칸마다 고른 PC (오른쪽 클릭 → 누를 PC 고르기). 안 골랐으면 켜진 PC 모두 (집 메인 PC(1번)·이 PC 는 빼고) ──
     spot = {"list": spot_norm(cfg.get("spots")), "open": bool(cfg.get("spot_open")), "rec": None, "busy": False,
             "btns": [], "drag": None, "mine": isinstance(cfg.get("spots"), list)}
-    msel = {"ids": set(), "anchor": None, "drag": None}    # 바둑판에서 Ctrl·Shift·끌기로 고른 PC (12-21 사용자) — 있으면 자리 단추가 이 PC 들만 누른다
+    msel = {"ids": set(), "anchor": None, "drag": None, "arr": False, "arr_hit": None}   # arr = [칸 옮기기] 켬 (12-21)    # 바둑판에서 Ctrl·Shift·끌기로 고른 PC (12-21 사용자) — 있으면 자리 단추가 이 PC 들만 누른다
     spot_fr = tk.Frame(tabbar, bg=MVC["bar"])               # 위 줄 오른쪽 (켰을 때만)
     spot_tg = pill_btn(tabbar, "자리 단추 ▾", lambda: spot_fold(), font=("맑은 고딕", 10, "bold"))
     spot_tg.pack(side="right", padx=2, pady=3)
@@ -9242,7 +9242,13 @@ def run_view(cfg):
         msel_paint()
 
     def tile_edge(k):
-        """칸 테두리 색 — 바둑판에서 고른 칸 = 달빛 금색, 지금 고른 한 칸 = 빨강."""
+        """칸 테두리 색 — 옮기는 중: 집은 칸 = 산호색, 놓을 칸 = 흰색 · 바둑판에서 고른 칸 = 달빛 금색 · 지금 고른 한 칸 = 빨강."""
+        d = msel["drag"]
+        if d and d.get("src") and d["on"]:
+            if k == d["src"]:
+                return MVC["acc"]
+            if k == msel["arr_hit"]:
+                return "#ffffff"
         return MVC["moon"] if k in msel["ids"] else SEL if k == sel[0] else BG
 
     def msel_paint():
@@ -9251,6 +9257,44 @@ def run_view(cfg):
 
     # ── 바둑판에서 여러 PC 고르기 (12-21 사용자: 윈도우 폴더처럼 Ctrl·Shift·끌기) — 고른 동안 자리 단추는 이 PC 들만 누른다.
     #    한 번 누르기·두 번 눌러 열기는 예전 그대로. 위 줄 [고른 PC 몇 대 ✕] 를 누르면 풀린다. ──
+    # ── 칸 끌어서 자리 바꾸기 (12-21 사용자) — [칸 옮기기] 를 켰을 때만: 칸을 끌어 다른 칸에 놓으면 두 PC 의 바둑판 번호를 맞바꾼다.
+    #    꺼져 있으면 끌기는 위의 여러 PC 고르기. 켤 때마다 꺼진 채로 시작 (실수 방지) ──
+    arr_tag = pill_btn(tabbar, "↔ 칸 옮기기", lambda: arr_toggle(), font=("맑은 고딕", 10, "bold"))
+    arr_tag.pack(side="left", padx=(14, 0), pady=3)
+
+    def arr_toggle():
+        msel["arr"] = not msel["arr"]
+        arr_tag.configure(text="✔ 칸 옮기기 마치기" if msel["arr"] else "↔ 칸 옮기기")
+        pill_paint(arr_tag, MVC["acc"] if msel["arr"] else MVC["btn"])
+        spot["fit_w"] = 0
+        spot_fit()
+        spot_say("칸 옮기기 — 칸을 끌어 다른 칸에 놓으면 두 PC 자리(번호)가 바뀝니다. 다 했으면 [칸 옮기기 마치기]" if msel["arr"]
+                 else "칸 옮기기 끝", 30 if msel["arr"] else 4)
+
+    def arr_swap(a_id, b_id):
+        """두 PC 의 바둑판 번호를 맞바꿔 중계에 보냄 — 중계가 기억하고 같은 아이디 바둑판 모두에 새 순서가 간다."""
+        with lock:
+            ag = {a["id"]: dict(a) for a in st["agents"]}
+        a, b = ag.get(a_id), ag.get(b_id)
+        if not a or not b or a_id == b_id:
+            return False
+        if not a["no"] or not b["no"]:
+            spot_say("번호가 없는 칸이 있어 못 바꿨습니다 — 칸 오른쪽 클릭 → [번호 정리] 를 먼저 해 주세요", 8)
+            return False
+        if not st["sock"]:
+            spot_say("지금 서버에 연결돼 있지 않습니다 — 다시 붙은 뒤에 해 주세요", 6)
+            return False
+        items = [{"id": a_id, "no": b["no"], "name": a["name"]}, {"id": b_id, "no": a["no"], "name": b["name"]}]
+        try:
+            with slock:
+                send_msg(st["sock"], T_RENAME, json.dumps({"set": items}, ensure_ascii=False).encode("utf-8"))
+        except Exception as e:
+            spot_say("보내지 못했습니다: %r" % e, 6)
+            return False
+        log("칸 옮기기", a["name"], a["no"], "↔", b["name"], b["no"])
+        spot_say("'%s'(%d번) ↔ '%s'(%d번) 자리를 바꿨습니다" % (a["name"][:20], a["no"], b["name"][:20], b["no"]), 6)
+        return True
+
     msel_tag = pill_btn(tabbar, "", lambda: msel_set(set()), col=MVC["moon"], fg="#111", font=("맑은 고딕", 10, "bold"))
 
     def msel_set(ids, say=True):
@@ -9283,6 +9327,8 @@ def run_view(cfg):
         if ctrl:                                           # Ctrl = 하나씩 더하기·빼기
             msel_set(msel["ids"] ^ {k})
             return "break"
+        if msel["arr"]:                                    # [칸 옮기기] 켬 — 이 칸을 집음
+            msel["drag"]["src"] = k
         tile_click(k)
 
     def tile_motion(e):
@@ -9292,6 +9338,12 @@ def run_view(cfg):
         if not d["on"] and abs(e.x_root - d["x"]) + abs(e.y_root - d["y"]) < 12:
             return
         d["on"] = True                                     # 끌기 = 끈 네모에 걸친 칸 모두 (Ctrl+끌기 = 더하기)
+        if d.get("src"):                                   # [칸 옮기기]: 마우스 아래 칸 = 놓을 자리
+            msel["arr_hit"] = next((k for k, c in cells.items() if
+                                    c["frame"].winfo_rootx() <= e.x_root < c["frame"].winfo_rootx() + c["frame"].winfo_width() and
+                                    c["frame"].winfo_rooty() <= e.y_root < c["frame"].winfo_rooty() + c["frame"].winfo_height()), None)
+            msel_paint()
+            return
         lx, hx = sorted((d["x"], e.x_root))
         ly, hy = sorted((d["y"], e.y_root))
         hit = set()
@@ -9305,6 +9357,12 @@ def run_view(cfg):
 
     def tile_up(e):
         d, msel["drag"] = msel["drag"], None
+        if d and d.get("src"):
+            hit, msel["arr_hit"] = msel["arr_hit"], None
+            msel_paint()
+            if d["on"] and hit and hit != d["src"]:
+                arr_swap(d["src"], hit)
+            return
         if d and d["on"]:
             ids, msel["ids"] = msel["ids"], d["base"]
             msel_set(ids)

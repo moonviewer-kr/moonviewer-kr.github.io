@@ -82,8 +82,8 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.217"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
-AGENT_VER = "20261210.217"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
+VERSION = "20261210.219"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+AGENT_VER = "20261210.219"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
 
@@ -1375,47 +1375,6 @@ def ff_brief(f):
 
 HWP = {}
 LOWV = {"t": 0.0, "v": False}
-FULLV = {"t": 0.0, "v": False}
-
-
-def vram_full():
-    """그래픽 메모리가 92% 넘게 찼고 CPU 는 여유(80% 미만)인 PC — 1:1 화면을 그래픽카드 압축기 대신 CPU 로 압축한다.
-    12-14 no17: 8GB 중 7.6GB 찬 채 절전을 풀자 게임 화면이 1초 5~26번만 바뀜 (12-13 no9 실측: CPU 압축이 더 부드러웠다). 1분마다 다시 본다."""
-    if time.time() - FULLV["t"] < 60:
-        return FULLV["v"]
-    first = not FULLV["t"]
-    FULLV["t"] = time.time()
-    if not first:                                          # 다시 재는 건 뒤에서 — 재는 0.5초 동안 1:1 화면 보내기가 멈췄다 (1분마다 0.5초 멈춤 · F7·F8 순간 멈춤, 12-15)
-        threading.Thread(target=vram_measure, daemon=True).start()
-        return FULLV["v"]
-    vram_measure()
-    return FULLV["v"]
-
-
-def vram_measure():
-    try:
-        import ctypes
-        tot = hw_names(HWP).get("g_tot") or 0
-        used = (gpu_mem() or {}).get("ded", 0) / 1024
-        k = ctypes.windll.kernel32
-        FT = ctypes.c_ulonglong
-
-        def st_():
-            i, kk, uu = FT(), FT(), FT()
-            k.GetSystemTimes(ctypes.byref(i), ctypes.byref(kk), ctypes.byref(uu))
-            return i.value, kk.value + uu.value
-        a = st_()
-        time.sleep(0.25)
-        b = st_()
-        cpu = 100 * (1 - (b[0] - a[0]) / max(1, b[1] - a[1]))
-        v = bool(tot) and used >= tot * 0.92                # CPU 조건은 뺌 — no17(CPU 87~95%)이 그래픽카드 압축에 남아 1초 3~18장 (CPU 압축 땐 30장·멈춤 0.04초). CPU 가 90% 넘으면 15장으로 물러나니 게임을 크게 안 막는다 (12-14)
-        if v != FULLV["v"]:
-            log("그래픽 메모리 %.1f/%dGB · CPU %.0f%% →" % (used, tot, cpu), "1:1 화면 CPU 압축" if v else "그래픽카드 압축")
-        FULLV["v"] = v
-    except Exception:
-        FULLV["v"] = False
-
-
 def low_vram():
     """그래픽 메모리가 6GB 이하이고 85% 넘게 찬 PC (1660S·1060·1650 — 12-14 사용자 '버퍼링에 고생중'). 1분마다 다시 본다.
     이런 PC 는 화면이 안 바뀐 순간에도 1초 60번 같은 그림을 찍어 압축하던 것을 바뀐 그림만 하게 한다 (화질·크기는 그대로)."""
@@ -2304,7 +2263,7 @@ def vid_send(cfg, req):
             return any(c is not ctl and c["rate"] >= 30 for c in VID_CTLS)
 
         def pyx_now():
-            return way == "pyx" or (way == "auto" and (time.time() < PYX_UNTIL[0] or vram_full()))
+            return way == "pyx" or (way == "auto" and time.time() < PYX_UNTIL[0])   # 그래픽 메모리가 차도 그래픽카드 압축 먼저 (12-21 no9 55~57장 ↔ CPU 27.5장, no4(AMD) 52~53 ↔ 28.8) — 1초 25장 안 나오면 아래 ff_pump 가 1시간 CPU 로
 
         def ff_can():
             return way == "auto" and not pyx_now() and ff_path() and any(time.time() - FF["bad"].get(ff_key(e), 0) >= 300 and ff_key(e) not in ff_never() for e in FF_OPTS)
@@ -8966,14 +8925,14 @@ def run_view(cfg):
         if not tb.get("osd"):
             w = tb_window()
             h = w._tb_hwnd
-            u_ = ctypes.windll.user32
+            u_ = __import__("ctypes").windll.user32
             u_.SetWindowLongW(h, -20, u_.GetWindowLongW(h, -20) | 0x20)   # 마우스는 그대로 아래 1:1 창으로 (TRANSPARENT)
             tb["osd"] = w
         tok = tb["osd_tok"] = tb.get("osd_tok", 0) + 1
         tb["osd_st"] = {"tok": tok, "text": ("%d번  %s" % (no, nm)) if no else nm, "alpha": 255, "geo": None}
         osd_follow(target, cl, cr_, top, force=True)
         try:
-            u_ = ctypes.windll.user32
+            u_ = __import__("ctypes").windll.user32
             u_.GetWindow.restype = ctypes.c_void_p
             w = tb["osd"]
             after = -1 if u_.GetWindowLongW(ctypes.c_void_p(target), -20) & 0x8 else (u_.GetWindow(ctypes.c_void_p(target), 3) or -2)
@@ -11821,7 +11780,7 @@ def run_view(cfg):
         try:
             import ctypes
             win.attributes("-alpha", 1.0)
-            u_ = ctypes.windll.user32
+            u_ = __import__("ctypes").windll.user32
             h_ = int(win.wm_frame(), 16)
             u_.SetWindowLongW(h_, -20, u_.GetWindowLongW(h_, -20) & ~0x00080000)
             u_.RedrawWindow(h_, None, None, 0x1 | 0x4 | 0x80 | 0x400)
@@ -11942,13 +11901,37 @@ def run_view(cfg):
             a = next((x for x in st["agents"] if x["id"] == big.get("aid")), None)
         return bool(a and vid_ok(a))
 
+    def btn_held(b):
+        try:
+            u_ = __import__("ctypes").windll.user32
+            sw = bool(u_.GetSystemMetrics(23))
+            vk = {1: 0x02 if sw else 0x01, 2: 0x04, 3: 0x01 if sw else 0x02}.get(b)
+            return bool(vk and u_.GetAsyncKeyState(vk) & 0x8000)
+        except Exception:
+            return False
+
     def big_open(a):
         big["olog_t"] = time.time()
         big["open_t"] = time.time()                        # 여는 클릭이 새 화면으로 따라 들어가지 않게 (on_down)
-        try:
-            big["open_tick"] = __import__("ctypes").windll.kernel32.GetTickCount() & 0xFFFFFFFF   # 연 순간 (윈도우 입력 시각과 같은 시계)
-        except Exception:
-            big["open_tick"] = None
+        big["phys"] = set()                                # 창을 연 뒤 손으로 실제로 누른 단추 (12-21 2.18: 2.15 의 시각 비교가 안 맞아 여는 클릭이 게임 PC 로 23번 샜다)
+        big["phys_tok"] = tok_ = big.get("phys_tok", 0) + 1
+
+        def phys_watch():                                  # 바둑판(Tk)이 바빠도 놓치지 않게 따로 돈다 — 5ms 마다 실제 마우스 단추를 본다
+            import ctypes
+            u_ = __import__("ctypes").windll.user32
+            sw = bool(u_.GetSystemMetrics(23))
+            vks = {1: 0x02 if sw else 0x01, 2: 0x04, 3: 0x01 if sw else 0x02}
+            was = {b: (b in big["held_open"]) for b in vks}   # 연 순간 눌려 있던 건 '새로 누름' 이 아님
+            t_end = time.time() + 2.5
+            while time.time() < t_end and big.get("phys_tok") == tok_:
+                for b, v in vks.items():
+                    d = bool(u_.GetAsyncKeyState(v) & 0x8000)
+                    if d and not was[b]:
+                        big["phys"].add(b)
+                    was[b] = d
+                time.sleep(0.005)
+        big["held_open"] = {b for b in (1, 2, 3) if btn_held(b)}
+        threading.Thread(target=phys_watch, daemon=True).start()
         if big["win"] and big["aid"] == a["id"]:           # 이미 열려 있으면 앞으로만
             big["win"].deiconify()
             big["win"].lift()
@@ -12126,16 +12109,9 @@ def run_view(cfg):
             lbl.focus_set()
             p = pos(e)
             dt = time.time() - big.get("open_t", 0.0)
-            ot = big.get("open_tick")
-            if p and e.num in BTN and dt < 2.0 and ot is not None:   # 화면을 연 더블클릭이 새 화면에 '누름'으로 들어가는 것만 막는다 (12-20)
-                try:                                       # 12-21: 예전엔 연 뒤 0.4초 안·손 뗀 누름을 다 버려 사용자의 진짜 첫 클릭이 매번 씹혔다 (하루 18번)
-                    mt = ctypes.windll.user32.GetMessageTime() & 0xFFFFFFFF   # 이 누름을 손으로 누른 시각
-                    early = ((mt - ot) & 0xFFFFFFFF) > 0x7FFFFFFF            # 창을 열기 전에 누른 것
-                except Exception:
-                    early = False
-                if early:
-                    log("조작 누름 버림 — 화면을 열기 전에 누른 클릭", e.num, big.get("name", ""), "%.2f초" % dt)
-                    return
+            if p and e.num in BTN and dt < 2.5 and e.num not in big.get("phys", ()) and not (btn_held(e.num) and e.num not in big.get("held_open", ())):   # 연 뒤 2.5초 안: 창을 연 뒤 손으로 실제로 누른 게 확인된 것(또는 지금 누르고 있는 것)만 보낸다
+                log("조작 누름 버림 — 창을 연 뒤 실제로 누른 적 없음(여는 클릭이 따라옴)", e.num, big.get("name", ""), "%.2f초" % dt)   # 12-20 막음 → 2.15 에 풀려 23번 샘 → 2.18 다시 막음
+                return
             if p and e.num in BTN:
                 big["btns"].add(e.num)
                 send_input(t="d", b=e.num, x=p[0], y=p[1])

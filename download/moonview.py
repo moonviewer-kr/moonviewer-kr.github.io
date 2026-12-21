@@ -82,7 +82,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.209"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.210"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.200"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -6904,7 +6904,9 @@ def run_view(cfg):
                     pass
             time.sleep(3)
 
-    BG, SEL = "#1e1f22", "#ff2020"
+    BG, SEL = "#0c1426", "#ff2020"
+    # 문뷰 색 (12-21 사용자: 홈페이지 moonviewer.kr 와 같은 톤 — 남색 바탕 · 산호색 강조 · 달빛 금색 · 둥근 단추. 새 기능도 늘 이 색으로)
+    MVC = {"bar": "#111c34", "btn": "#1d2b4d", "line": "#25345a", "acc": "#e8572f", "moon": "#d9b45a", "ink": "#eef1f8", "soft": "#aab4cc"}
     try:                                                   # 작업 표시줄에 파이썬 대신 MoonView 마크가 뜨게
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MoonView.Board")
@@ -7018,10 +7020,67 @@ def run_view(cfg):
 
     root.bind("<Configure>", main_geo_seen, add="+")
     root.configure(bg=BG)
-    bar = tk.Frame(root, bg="#2b2d31")
+    bar = tk.Frame(root, bg=MVC["bar"])
     bar.pack(side="bottom", fill="x")
-    status = tk.Label(bar, anchor="w", bg="#2b2d31", fg="#d0d0d0", font=("맑은 고딕", 10), padx=8)
-    tabbar = tk.Frame(root, bg="#2b2d31")
+    status = tk.Label(bar, anchor="w", bg=MVC["bar"], fg="#d0d0d0", font=("맑은 고딕", 10), padx=8)
+    tabbar = tk.Frame(root, bg=MVC["bar"])
+
+    # ── 문뷰 둥근 단추 (12-21 사용자: 설정 창처럼 모서리를 깎아 위 줄·아래 줄·고르기 창까지 같은 모양으로) ──
+    _pill = {"img": {}, "fnt": {}}
+    try:
+        import tkinter.font as _tkf
+        from PIL import Image as _PI, ImageDraw as _PD, ImageTk as _PT
+    except Exception:
+        _PI = None
+
+    def pill_light(c, k=0.16):
+        r, g, b = (int(c[n:n + 2], 16) for n in (1, 3, 5))
+        return "#%02x%02x%02x" % tuple(int(v + (255 - v) * k) for v in (r, g, b))
+
+    def pill_img(wd, ht, col, edge=None):
+        """둥근 바탕 그림 (4배로 그려 줄여 가장자리 매끈 · 설정 창과 같은 반지름)."""
+        k = (wd, ht, col, edge)
+        if k not in _pill["img"]:
+            S = 4
+            im = _PI.new("RGBA", (wd * S, ht * S), (0, 0, 0, 0))
+            _PD.Draw(im).rounded_rectangle((0, 0, wd * S - 1, ht * S - 1), radius=min(ht // 2, 9) * S, fill=col,
+                                           outline=edge, width=2 * S if edge else 0)
+            _pill["img"][k] = _PT.PhotoImage(im.resize((wd, ht), _PI.LANCZOS), master=root)
+        return _pill["img"][k]
+
+    def pill_paint(w, col=None, edge=..., padx=None, pady=None, hover=False):
+        """Label w 를 둥근 단추로 칠함 — 글이나 색을 바꾼 뒤 다시 부른다. 그림을 못 쓰면 네모 단추."""
+        if col is not None:
+            w._pc = col
+        if edge is not ...:
+            w._pe = edge
+        if padx is not None:
+            w._px = padx
+        if pady is not None:
+            w._py = pady
+        c = getattr(w, "_pc", MVC["btn"])
+        c = pill_light(c) if hover else c
+        if _PI is None:
+            w.configure(bg=c, padx=getattr(w, "_px", 12), pady=getattr(w, "_py", 4))
+            return
+        fk = str(w.cget("font"))
+        if fk not in _pill["fnt"]:
+            _pill["fnt"][fk] = _tkf.Font(root=root, font=w.cget("font"))
+        f = _pill["fnt"][fk]
+        wd = f.measure(w.cget("text")) + 2 * getattr(w, "_px", 12)
+        ht = f.metrics("linespace") + 2 * getattr(w, "_py", 4)
+        w.configure(image=pill_img(wd, ht, c, getattr(w, "_pe", None)), compound="center", padx=0, pady=0, bd=0,
+                    bg=w.master.cget("bg"), highlightthickness=0)
+
+    def pill_btn(parent, text, cmd, col=None, fg=None, font=("맑은 고딕", 10), padx=12, pady=4):
+        """둥근 단추 하나 (누르고 그 위에서 떼면 cmd) — 마우스를 올리면 조금 밝게."""
+        w = tk.Label(parent, text=text, font=font, fg=fg or MVC["ink"], cursor="hand2", bg=parent.cget("bg"))
+        w._cmd = cmd
+        w.bind("<ButtonRelease-1>", lambda e: w._cmd() if 0 <= e.x < w.winfo_width() and 0 <= e.y < w.winfo_height() else None)
+        w.bind("<Enter>", lambda e: pill_paint(w, hover=True))
+        w.bind("<Leave>", lambda e: pill_paint(w))
+        pill_paint(w, col or MVC["btn"], padx=padx, pady=pady)
+        return w
     tabbar.pack(side="top", fill="x")
     grid = tk.Frame(root, bg=BG)
     grid.pack(fill="both", expand=True, padx=4, pady=4)
@@ -7087,7 +7146,7 @@ def run_view(cfg):
         log("Moonlight 경고 끄기 실패", repr(ex))
         log("고화질 화질 10000 → 15000")
 
-    DK = {"bg": "#1b1e24", "fg": "#e8eaed", "dim": "#9aa0a6", "pill": "#2b2f38", "on": "#3b82f6", "hov": "#363b46"}
+    DK = {"bg": MVC["bar"], "fg": MVC["ink"], "dim": MVC["soft"], "pill": MVC["btn"], "on": MVC["acc"], "hov": pill_light(MVC["btn"])}   # 설정 창도 문뷰 색
 
     def settings_dialog(tab=None):
         """[설정] — 한 쪽짜리 어두운 창: 줄마다 이름 + 단추 (12-17 사용자 그림: '이런 스타일로 단순하게, 보기 쉽게').
@@ -7275,18 +7334,20 @@ def run_view(cfg):
         d = tk.Toplevel(root)
         view["hkdlg"] = d
         d.title("단축키")
-        d.configure(bg="#fff")
+        d.configure(bg=DK["bg"])
         d.transient(root)
         d.resizable(False, False)
-        pg = tk.Frame(d, bg="#fff", padx=18, pady=14)
+        pg = tk.Frame(d, bg=DK["bg"], padx=18, pady=14)
         pg.pack(fill="both", expand=True)
         # ── 단축키 ──
         work = {a: {"k": list(v["k"]) if v["k"] else None, "use": v["use"]} for a, v in hk.items()}
         titles = {a: t for a, t, _ in HOTKEYS}
-        tk.Label(pg, text="단축키", bg="#fff", font=("맑은 고딕", 16, "bold")).pack(anchor="w", pady=(0, 8))
+        tk.Label(pg, text="단축키", bg=DK["bg"], fg=DK["fg"], font=("맑은 고딕", 16, "bold")).pack(anchor="w", pady=(0, 8))
         sty = ttk.Style(d)
-        sty.configure("Hot.Treeview", font=F, rowheight=32)
-        sty.configure("Hot.Treeview.Heading", font=FB, background="#1c1e4a", foreground="#000")
+        sty.configure("Hot.Treeview", font=F, rowheight=32, background=MVC["btn"], fieldbackground=MVC["btn"],
+                      foreground=DK["fg"], borderwidth=0)                     # 12-21 설정 창과 같은 문뷰 색
+        sty.map("Hot.Treeview", background=[("selected", MVC["acc"])], foreground=[("selected", "#fff")])
+        sty.configure("Hot.Treeview.Heading", font=FB, foreground="#000")
         tv = ttk.Treeview(pg, columns=("use", "act", "key"), show="headings", height=len(HOTKEYS) + 1,
                           style="Hot.Treeview", selectmode="browse")
         for c, t, w in (("use", "사용", 60), ("act", "동작", 470), ("key", "단축키", 230)):
@@ -7352,14 +7413,14 @@ def run_view(cfg):
         tv.bind("<Button-1>", on_click)
         tv.bind("<Double-Button-1>", lambda e: grab(tv.identify_row(e.y)))
         d.bind("<KeyPress>", on_key)
-        row = tk.Frame(pg, bg="#fff")
+        row = tk.Frame(pg, bg=DK["bg"])
         row.pack(fill="x", pady=(10, 0))
-        tk.Button(row, text="키값 초기화", font=F, command=reset_keys).pack(side="right", padx=3)
-        tk.Button(row, text="키 지우기", font=F, command=clear_key).pack(side="right", padx=3)
-        tk.Button(row, text="키 바꾸기", font=F, command=grab).pack(side="right", padx=3)
+        pill_btn(row, "키값 초기화", reset_keys).pack(side="right", padx=3)
+        pill_btn(row, "키 지우기", clear_key).pack(side="right", padx=3)
+        pill_btn(row, "키 바꾸기", grab).pack(side="right", padx=3)
         tk.Label(pg, text="※ 줄을 두 번 누르면 키를 바꿀 수 있습니다 (Ctrl·Shift·Alt 같이 눌러도 됨).  ` 키는 Esc 아래 키\n"
                           "※ 바둑판, 1:1 일반 창, Moonlight 화면 어디서든 같은 키로 동작합니다",
-                 bg="#fff", fg="#1f4fd8", font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(8, 0))
+                 bg=DK["bg"], fg=DK["dim"], font=("맑은 고딕", 10), justify="left").pack(anchor="w", pady=(8, 0))
         fill()
 
 
@@ -7374,10 +7435,10 @@ def run_view(cfg):
             status.configure(text="단축키를 바꿨습니다")
             hold[0] = time.time() + 5
 
-        bot = tk.Frame(pg, bg="#fff")
+        bot = tk.Frame(pg, bg=DK["bg"])
         bot.pack(side="bottom", fill="x", pady=(14, 0))
-        tk.Button(bot, text="취소", font=F, width=10, command=lambda: (view.update(hkdlg=None), d.destroy())).pack(side="right", padx=4)
-        tk.Button(bot, text="적용", font=FB, width=10, command=apply).pack(side="right", padx=4)
+        pill_btn(bot, "취소", lambda: (view.update(hkdlg=None), d.destroy()), padx=22).pack(side="right", padx=4)
+        pill_btn(bot, "적용", apply, col=MVC["acc"], fg="#fff", font=("맑은 고딕", 10, "bold"), padx=22).pack(side="right", padx=4)
         d.protocol("WM_DELETE_WINDOW", lambda: (view.update(hkdlg=None), d.destroy()))
         d.focus_force()
         return d
@@ -7437,10 +7498,8 @@ def run_view(cfg):
             lines += ["", "이 화면도 [확인]을 누르면 새 버전으로 다시 켜져요."]
         messagebox.showinfo("모두 업데이트", "\n".join(lines), parent=root)
 
-    tk.Button(bar, text="⬆ 모두 업데이트", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
-              padx=10, command=update_all).pack(side="right", padx=4, pady=2)
-    tk.Button(bar, text="⚙ 설정", font=("맑은 고딕", 10), bg="#3a3d44", fg="#fff", relief="flat",
-              padx=10, command=lambda: settings_dialog()).pack(side="right", padx=4, pady=2)
+    pill_btn(bar, "⬆ 모두 업데이트", update_all, pady=3).pack(side="right", padx=4, pady=3)
+    pill_btn(bar, "⚙ 설정", lambda: settings_dialog(), pady=3).pack(side="right", padx=4, pady=3)
     tk.Label(bar, text="버전 " + ver_disp(VERSION), font=("맑은 고딕", 10), bg=bar.cget("bg"),
              fg="#9aa0a6").pack(side="right", padx=(4, 0), pady=2)   # 환경 설정 왼쪽에 버전 끝자리 (최신인지 보기 쉽게)
     status.pack(side="left", fill="x", expand=True)
@@ -7461,13 +7520,12 @@ def run_view(cfg):
     # ── 탭: 메인 리스트 · 메인 그룹 ──
     tab_btn = {}
     for k, t in (("list", "메인 리스트"), ("grid", "메인 그룹")):
-        tab_btn[k] = tk.Button(tabbar, text=t, font=("맑은 고딕", 10, "bold"), relief="flat", padx=14,
-                               command=lambda k=k: show_tab(k))
+        tab_btn[k] = pill_btn(tabbar, t, lambda k=k: show_tab(k), font=("맑은 고딕", 10, "bold"), padx=14)
         tab_btn[k].pack(side="left", padx=(4, 0), pady=3)
 
     def tab_paint():
         for k, b in tab_btn.items():
-            b.configure(bg="#ff6a00" if k == view["tab"] else "#3a3d44", fg="#fff")
+            pill_paint(b, MVC["acc"] if k == view["tab"] else MVC["btn"])
 
     for _k, _b in tab_btn.items():
         _b._t = _b.cget("text")
@@ -7506,8 +7564,8 @@ def run_view(cfg):
     #    대상 = 칸마다 고른 PC (오른쪽 클릭 → 누를 PC 고르기). 안 골랐으면 켜진 PC 모두 (집 메인 PC(1번)·이 PC 는 빼고) ──
     spot = {"list": spot_norm(cfg.get("spots")), "open": bool(cfg.get("spot_open")), "rec": None, "busy": False,
             "btns": [], "drag": None, "mine": isinstance(cfg.get("spots"), list)}
-    spot_fr = tk.Frame(tabbar, bg="#2b2d31")               # 위 줄 오른쪽 (켰을 때만)
-    spot_tg = tk.Button(tabbar, font=("맑은 고딕", 10, "bold"), relief="flat", padx=12, fg="#fff")
+    spot_fr = tk.Frame(tabbar, bg=MVC["bar"])               # 위 줄 오른쪽 (켰을 때만)
+    spot_tg = pill_btn(tabbar, "자리 단추 ▾", lambda: spot_fold(), font=("맑은 고딕", 10, "bold"))
     spot_tg.pack(side="right", padx=2, pady=3)
     SPOT_BG = {"reboot": "#991b1b", "gamequit": "#9a3412"}
     SPOT_GAP_PX = 56                                       # 15번 칸과 [자리 단추] 사이 — 빈칸 하나쯤
@@ -7516,11 +7574,11 @@ def run_view(cfg):
 
     def spot_color(i, dim=False):
         """칸 i 의 색 — 빈칸은 같은 색을 어둡게 (번호 자리 색은 보이게)."""
-        c = SPOT_COLORS[i] if i < len(SPOT_COLORS) else "#3a3d44"
+        c = SPOT_COLORS[i] if i < len(SPOT_COLORS) else MVC["btn"]
         if not dim:
             return c
         r, g, b = (int(c[k:k + 2], 16) for k in (1, 3, 5))
-        return "#%02x%02x%02x" % tuple(int(v * 0.35 + w * 0.65) for v, w in ((r, 0x2b), (g, 0x2d), (b, 0x31)))
+        return "#%02x%02x%02x" % tuple(int(v * 0.35 + w * 0.65) for v, w in ((r, 0x11), (g, 0x1c), (b, 0x34)))
 
     def spot_targets(i):
         """칸 i 가 누를 켜진 PC 아이디들과 그 설명."""
@@ -7575,11 +7633,11 @@ def run_view(cfg):
             return "%d %s%s" % (i + 1, s_["name"], n), SPOT_BG[s_["cmd"]], "#fff", True
         if s_:
             return "%d %s%s" % (i + 1, s_["name"] or "단추", n), spot_color(i), "#111" if spot_color(i) == "#facc15" else "#fff", True
-        return "%d ＋" % (i + 1), spot_color(i, True), "#aaa", False
+        return "%d ＋" % (i + 1), spot_color(i, True), MVC["soft"], False
 
     def spot_paint():
-        spot_tg.configure(text="자리 단추 " + ("▴" if spot["open"] else "▾"), bg="#ff6a00" if spot["open"] else "#3a3d44",
-                          command=spot_fold)
+        spot_tg.configure(text="자리 단추 " + ("▴" if spot["open"] else "▾"))
+        pill_paint(spot_tg, MVC["acc"] if spot["open"] else MVC["btn"])
         if not spot["open"]:
             spot_fr.pack_forget()
             return
@@ -7590,8 +7648,11 @@ def run_view(cfg):
         spot["btns"] = []
         for i in range(SPOT_N):
             t, bg, fg, bold = spot_look(i)
-            b = tk.Label(spot_fr, text=t, font=("맑은 고딕", 10, "bold" if bold else "normal"), bg=bg, fg=fg,
-                         padx=8, pady=3, cursor="hand2")      # Label: 누르기·끌기를 직접 받는다 (Button 은 끌다 놓으면 눌림으로 친다)
+            b = tk.Label(spot_fr, text=t, font=("맑은 고딕", 10, "bold" if bold else "normal"), fg=fg,
+                         cursor="hand2")                      # Label: 누르기·끌기를 직접 받는다 (Button 은 끌다 놓으면 눌림으로 친다)
+            pill_paint(b, bg, edge=None, padx=8, pady=3)
+            b.bind("<Enter>", lambda e, w=b: spot["drag"] or pill_paint(w, hover=True))
+            b.bind("<Leave>", lambda e, w=b: spot["drag"] or pill_paint(w))
             b.bind("<ButtonPress-1>", lambda e, k=i: spot_press(e, k))
             b.bind("<B1-Motion>", spot_drag)
             b.bind("<ButtonRelease-1>", spot_release)
@@ -7625,7 +7686,8 @@ def run_view(cfg):
         avail = tw - SPOT_GAP_PX - sum(w.winfo_reqwidth() + 8 for w in tabbar.winfo_children() if w is not spot_fr and w.winfo_manager())
         for lv in range(4):
             for i, b in enumerate(spot["btns"]):
-                b.configure(text=spot_short(i, lv), padx=8 if lv < 2 else 4)
+                b.configure(text=spot_short(i, lv))
+                pill_paint(b, padx=8 if lv < 2 else 4)
             spot_fr.update_idletasks()
             if spot_fr.winfo_reqwidth() <= avail:
                 break
@@ -7660,8 +7722,8 @@ def run_view(cfg):
         d["dst"] = d["src"] if j is None else j
         for k, b in enumerate(spot["btns"]):                # 집은 칸은 주황 테두리, 놓을 칸은 주황
             t, bg, fg, _ = spot_look(k)
-            b.configure(bg="#ff6a00" if k == d["dst"] and k != d["src"] else bg, fg=fg,
-                        relief="solid" if k == d["src"] else "flat", bd=1 if k == d["src"] else 0)
+            b.configure(fg=fg)
+            pill_paint(b, MVC["acc"] if k == d["dst"] and k != d["src"] else bg, edge=MVC["moon"] if k == d["src"] else None)
         spot_fr.configure(cursor="fleur")
 
     def spot_release(e):
@@ -7823,41 +7885,129 @@ def run_view(cfg):
             spot_say("등록된 PC 가 없습니다")
             return
         pcs = set(s_["pcs"]) if isinstance(s_.get("pcs"), list) else None
-        d = tk.Toplevel(root, bg="#1b1e24")
+        d = tk.Toplevel(root, bg=DK["bg"])
         d.title("%d번 '%s' — 누를 PC 고르기" % (i + 1, s_["name"]))
         d.transient(root)
         d.resizable(False, False)
-        tk.Label(d, text="이 단추를 누르면 체크한 PC 들만 함께 누릅니다.", bg="#1b1e24", fg="#e8eaed",
-                 font=("맑은 고딕", 10)).pack(anchor="w", padx=12, pady=(10, 4))
-        box = tk.Frame(d, bg="#1b1e24")
-        box.pack(padx=12, pady=4)
-        var = {}
+        tk.Label(d, text="이 단추를 누르면 고른(체크한) PC 들만 함께 누릅니다.", bg=DK["bg"], fg=DK["fg"],
+                 font=("맑은 고딕", 10)).pack(anchor="w", padx=12, pady=(10, 0))
+        tk.Label(d, text="고르는 법 (윈도우 폴더에서 파일 고르듯): 체크 칸 클릭 = 그 PC 만 켜기/끄기 · 이름 클릭 = 그 PC 하나만 · "
+                         "Ctrl+클릭 = 하나씩 더하기/빼기 · Shift+클릭 = 사이 전부 · 끌기 = 네모 안 전부 (Ctrl+끌기 = 더하기) · Ctrl+A = 1번 빼고 전부",
+                 bg=DK["bg"], fg=DK["dim"], font=("맑은 고딕", 9), justify="left", wraplength=800).pack(anchor="w", padx=12, pady=(2, 4))
         rows = (len(ags) + 2) // 3                         # 세 줄로 나눠 세로로 채운다 (번호 순서대로 위→아래)
-        for k, a in enumerate(ags):
-            on = (a["id"] in pcs) if pcs is not None else not copy_skip(a)
-            v = tk.BooleanVar(value=on)
-            var[a["id"]] = v
-            t = ("%d " % a["no"] if a["no"] else "") + a["name"][:18] + ("" if a["online"] else " (꺼짐)")
-            if copy_skip(a):
-                t += " ⚠집 메인/이 PC"
-            tk.Checkbutton(box, text=t, variable=v, bg="#1b1e24", fg="#e8eaed", selectcolor="#2b2f38",
-                           activebackground="#1b1e24", activeforeground="#fff", font=("맑은 고딕", 10),
-                           anchor="w", width=30).grid(row=k % rows, column=k // rows, sticky="w")
-        bar_ = tk.Frame(d, bg="#1b1e24")
-        bar_.pack(fill="x", padx=12, pady=(6, 10))
-        BB = lambda t, fn, bg="#3a3d44": tk.Button(bar_, text=t, command=fn, bg=bg, fg="#fff", relief="flat",
-                                                   font=("맑은 고딕", 10), padx=10).pack(side="left", padx=3)
+        CW, CH = 270, 28
+        cv = tk.Canvas(d, width=CW * 3, height=CH * rows, bg=DK["bg"], highlightthickness=0)
+        cv.pack(padx=12, pady=4)
+        cnt = tk.Label(d, bg=DK["bg"], fg=DK["fg"], font=("맑은 고딕", 10, "bold"))
+        cnt.pack(anchor="w", padx=12)
+        on = {a["id"]: (a["id"] in pcs) if pcs is not None else not copy_skip(a) for a in ags}
+        pick = {"anchor": None, "press": None, "base": None, "band": None}
 
-        def set_all(on):
+        def cell_xy(k):
+            return (k // rows) * CW, (k % rows) * CH
+
+        def hit(x, y):
+            c, r = int(x // CW), int(y // CH)
+            k = c * rows + r
+            if 0 <= c < 3 and 0 <= r < rows and k < len(ags):
+                return k, (x - c * CW) < 28                # 왼쪽 체크 칸 자리인지
+            return None, False
+
+        def paint_():
+            cv.delete("cell")
+            for k, a in enumerate(ags):
+                x, y = cell_xy(k)
+                o = on[a["id"]]
+                if o and _PI is not None:                  # 고른 PC = 둥근 산호색 칸 (문뷰 단추와 같은 모양)
+                    cv.create_image(x + 1, y + 1, image=pill_img(CW - 4, CH - 3, "#4a2a2e", MVC["acc"]), anchor="nw", tags="cell")
+                elif o:
+                    cv.create_rectangle(x + 1, y + 1, x + CW - 3, y + CH - 2, fill="#4a2a2e", outline=MVC["acc"], tags="cell")
+                cv.create_text(x + 14, y + CH / 2, text="☑" if o else "☐", fill=MVC["acc"] if o else DK["dim"],
+                               font=("맑은 고딕", 12), tags="cell")
+                t = ("%d " % a["no"] if a["no"] else "") + a["name"][:18] + ("" if a["online"] else " (꺼짐)")
+                if copy_skip(a):
+                    t += " ⚠집 메인/이 PC"
+                cv.create_text(x + 30, y + CH / 2, text=t, anchor="w", font=("맑은 고딕", 10), tags="cell",
+                               fill=("#fff" if o else DK["fg"]) if a["online"] else "#888")
+            cv.tag_raise("band")
+            cnt.configure(text="고른 PC %d대 / 전체 %d대" % (sum(on.values()), len(ags)))
+
+        def press(e):
+            k, onbox = hit(e.x, e.y)
+            pick.update(press=(e.x, e.y, k, onbox, e.state), base=dict(on), band=None)
+
+        def motion(e):
+            p = pick["press"]
+            if not p:
+                return
+            x0, y0 = p[0], p[1]
+            if pick["band"] is None and abs(e.x - x0) + abs(e.y - y0) < 6:
+                return
+            if pick["band"] is None:                       # 끌기 = 네모 그려 고르기
+                pick["band"] = cv.create_rectangle(x0, y0, e.x, e.y, outline="#6ea8ff", dash=(3, 2), tags="band")
+            cv.coords(pick["band"], x0, y0, e.x, e.y)
+            lx, hx = sorted((x0, e.x))
+            ly, hy = sorted((y0, e.y))
+            for k, a in enumerate(ags):
+                x, y = cell_xy(k)
+                inside = x < hx and x + CW - 3 > lx and y < hy and y + CH - 2 > ly
+                on[a["id"]] = (pick["base"][a["id"]] or inside) if p[4] & 4 else inside
+            paint_()
+
+        def release(e):
+            p, pick["press"] = pick["press"], None
+            if not p:
+                return
+            if pick["band"] is not None:
+                cv.delete("band")
+                pick["band"] = None
+                paint_()
+                return
+            k, onbox, stt = p[2], p[3], p[4]
+            shift, ctrl = stt & 1, stt & 4
+            if k is None:                                  # 빈 곳 클릭 = 모두 풀기 (폴더와 같음, Ctrl 이면 그대로)
+                if not ctrl:
+                    for a in ags:
+                        on[a["id"]] = False
+                paint_()
+                return
+            aid = ags[k]["id"]
+            if shift and pick["anchor"] is not None:       # Shift = 마지막으로 누른 PC 부터 여기까지 (Ctrl+Shift = 더하기)
+                lo, hi = sorted((pick["anchor"], k))
+                for j, a in enumerate(ags):
+                    if lo <= j <= hi:
+                        on[a["id"]] = True
+                    elif not ctrl:
+                        on[a["id"]] = False
+            elif onbox or ctrl:                            # 체크 칸 · Ctrl = 그 PC 만 켜기/끄기 (예전 방식)
+                on[aid] = not on[aid]
+                pick["anchor"] = k
+            else:                                          # 이름 클릭 = 그 PC 하나만
+                for a in ags:
+                    on[a["id"]] = a["id"] == aid
+                pick["anchor"] = k
+            paint_()
+        cv.bind("<ButtonPress-1>", press)
+        cv.bind("<B1-Motion>", motion)
+        cv.bind("<ButtonRelease-1>", release)
+        paint_()
+        bar_ = tk.Frame(d, bg=DK["bg"])
+        bar_.pack(fill="x", padx=12, pady=(6, 10))
+        BB = lambda t, fn: pill_btn(bar_, t, fn, padx=10).pack(side="left", padx=3)
+
+        def set_all(v):
             for a in ags:
-                var[a["id"]].set(on and not copy_skip(a))
+                on[a["id"]] = v and not copy_skip(a)
+            paint_()
+        d.bind("<Control-a>", lambda e: set_all(True))
+        d.bind("<Control-A>", lambda e: set_all(True))
 
         def save(default=False):
             if default:
                 s_.pop("pcs", None)
                 log("자리 단추 PC 고르기", i + 1, s_["name"], "기본으로")
             else:
-                s_["pcs"] = sorted(k for k, v in var.items() if v.get())
+                s_["pcs"] = sorted(k for k, v in on.items() if v)
                 log("자리 단추 PC 고르기", i + 1, s_["name"], len(s_["pcs"]), "대")
             spot_save()
             spot_paint()
@@ -7865,10 +8015,8 @@ def run_view(cfg):
         BB("모두 체크 (1번 빼고)", lambda: set_all(True))
         BB("모두 빼기", lambda: set_all(False))
         BB("기본으로 되돌리기", lambda: save(True))
-        tk.Button(bar_, text="취소", command=d.destroy, bg="#3a3d44", fg="#fff", relief="flat",
-                  font=("맑은 고딕", 10), padx=12).pack(side="right", padx=3)
-        tk.Button(bar_, text="저장", command=save, bg="#ff6a00", fg="#fff", relief="flat",
-                  font=("맑은 고딕", 10, "bold"), padx=16).pack(side="right", padx=3)
+        pill_btn(bar_, "취소", d.destroy).pack(side="right", padx=3)
+        pill_btn(bar_, "저장", save, col=MVC["acc"], fg="#fff", font=("맑은 고딕", 10, "bold"), padx=16).pack(side="right", padx=3)
         d.update_idletasks()
         d.geometry("+%d+%d" % (root.winfo_rootx() + 80, root.winfo_rooty() + 80))
         d.grab_set()

@@ -82,8 +82,8 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.212"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
-AGENT_VER = "20261210.200"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
+VERSION = "20261210.213"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+AGENT_VER = "20261210.213"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
 
@@ -3317,6 +3317,224 @@ def input_desk():
         u.CloseDesktop(ctypes.c_void_p(h))
 
 
+class DxGrab:
+    """주 모니터를 그래픽카드에서 바로 찍고 그래픽카드에서 줄인다 (DXGI 화면 복제 + 밉맵).
+    GDI(StretchBlt)는 찍는 30~70ms 동안 윈도우 화면 갱신을 붙잡아 게임이 툭 멈칫했다 — 이건 붙잡지 않고 CPU 도 거의 안 쓴다 (12-21).
+    한 스레드에서만 쓴다. 안 되는 곳(잠금 화면·HDR·회전·옛 그래픽카드)은 예외를 내고, 부르는 쪽이 GDI 로 돌아간다."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+        self.c, self.w = ctypes, wintypes
+        self.dev = self.ctx = self.dup = self.mip = self.srv = None
+        self.stage = {}                                    # 밉 단계 → 읽기용 작은 판
+        self.last = {}                                     # 밉 단계 → 마지막 그림 (화면이 안 바뀌면 그대로 씀)
+        self.W = self.H = 0
+        self.fails = 0
+        self._open()
+
+    # ── COM 부르기 도우미 ──
+    def _call(self, obj, idx, restype, *args):
+        c = self.c
+        vt = c.cast(c.cast(obj, c.POINTER(c.c_void_p))[0], c.POINTER(c.c_void_p))
+        at = [type(a) if isinstance(a, (c.c_uint, c.c_long, c.c_ulong, c.c_int)) else c.c_void_p for a in args]
+        return c.WINFUNCTYPE(restype, c.c_void_p, *at)(vt[idx])(obj, *args)
+
+    def _hr(self, obj, idx, *args):
+        hr = self._call(obj, idx, self.c.c_long, *args)
+        if hr < 0:
+            raise OSError("DXGI 0x%08X (%d)" % (hr & 0xFFFFFFFF, idx))
+        return hr
+
+    def _rel(self, obj):
+        if obj:
+            try:
+                self._call(obj, 2, self.c.c_ulong)
+            except Exception:
+                pass
+
+    def _guid(self, s):
+        import uuid
+        return (self.c.c_byte * 16).from_buffer_copy(uuid.UUID(s).bytes_le)
+
+    def _qi(self, obj, iid):
+        p = self.c.c_void_p()
+        self._hr(obj, 0, self.c.byref(self._guid(iid)), self.c.byref(p))
+        return p
+
+    def _open(self):
+        c, w = self.c, self.w
+        dxgi, d3d = c.WinDLL("dxgi"), c.WinDLL("d3d11")
+        fac = c.c_void_p()
+        hr = dxgi.CreateDXGIFactory1(c.byref(self._guid("770aae78-f26f-4dba-a829-253c83d1b387")), c.byref(fac))
+        if hr < 0:
+            raise OSError("CreateDXGIFactory1 0x%08X" % (hr & 0xFFFFFFFF))
+
+        class ODESC(c.Structure):
+            _fields_ = [("name", c.c_wchar * 32), ("l", c.c_long), ("t", c.c_long), ("r", c.c_long), ("b", c.c_long),
+                        ("att", w.BOOL), ("rot", c.c_uint), ("mon", c.c_void_p)]
+        ad = out = None
+        try:
+            i = 0
+            while out is None:                             # 주 모니터(왼쪽 위가 0,0)를 가진 그래픽카드·출력 찾기
+                a = c.c_void_p()
+                if self._call(fac, 12, c.c_long, c.c_uint(i), c.byref(a)) < 0:
+                    break
+                j = 0
+                while True:
+                    o = c.c_void_p()
+                    if self._call(a, 7, c.c_long, c.c_uint(j), c.byref(o)) < 0:
+                        break
+                    d = ODESC()
+                    self._hr(o, 7, c.byref(d))
+                    if d.att and d.l == 0 and d.t == 0:
+                        if d.rot not in (0, 1):
+                            self._rel(o)
+                            raise OSError("화면이 돌아가 있음")
+                        ad, out = a, o
+                        break
+                    self._rel(o)
+                    j += 1
+                if out is None:
+                    self._rel(a)
+                i += 1
+        finally:
+            self._rel(fac)
+        if out is None:
+            raise OSError("주 모니터를 못 찾음")
+        try:
+            dev, ctx, fl = c.c_void_p(), c.c_void_p(), c.c_uint()
+            hr = d3d.D3D11CreateDevice(ad, 0, None, 0x20, None, 0, 7, c.byref(dev), c.byref(fl), c.byref(ctx))   # UNKNOWN 종류(그래픽카드 지정) · BGRA
+            if hr < 0:
+                raise OSError("D3D11CreateDevice 0x%08X" % (hr & 0xFFFFFFFF))
+            self.dev, self.ctx = dev, ctx
+            o1 = self._qi(out, "00cddea8-939b-4b83-a340-a685226666cc")
+            try:
+                dup = c.c_void_p()
+                self._hr(o1, 22, dev, c.byref(dup))
+                self.dup = dup
+            finally:
+                self._rel(o1)
+        finally:
+            self._rel(out)
+            self._rel(ad)
+
+        class DDESC(c.Structure):
+            _fields_ = [("w", c.c_uint), ("h", c.c_uint), ("rn", c.c_uint), ("rd", c.c_uint), ("fmt", c.c_uint),
+                        ("so", c.c_uint), ("sc", c.c_uint), ("rot", c.c_uint), ("sysmem", w.BOOL)]
+        dd = DDESC()
+        self._call(self.dup, 7, None, c.byref(dd))
+        if dd.fmt != 87:                                   # B8G8R8A8 만 (HDR 화면은 GDI 로)
+            raise OSError("화면 형식 %d" % dd.fmt)
+        self.W, self.H = dd.w, dd.h
+        self._tex()
+
+    def _tex(self):
+        c = self.c
+
+        class TDESC(c.Structure):
+            _fields_ = [("w", c.c_uint), ("h", c.c_uint), ("mips", c.c_uint), ("arr", c.c_uint), ("fmt", c.c_uint),
+                        ("sc", c.c_uint), ("sq", c.c_uint), ("use", c.c_uint), ("bind", c.c_uint), ("cpu", c.c_uint), ("misc", c.c_uint)]
+        self.TDESC = TDESC
+        n = 1
+        while (self.W >> n) >= 160 and (self.H >> n) >= 90 and n < 6:
+            n += 1
+        self.levels = n
+        t = TDESC(self.W, self.H, n, 1, 87, 1, 0, 0, 0x20 | 0x8, 0, 0x1)   # 기본 · 그리기+읽기 · 밉 만들기
+        mip = c.c_void_p()
+        self._hr(self.dev, 5, c.byref(t), None, c.byref(mip))
+        self.mip = mip
+        srv = c.c_void_p()
+        self._hr(self.dev, 7, mip, None, c.byref(srv))
+        self.srv = srv
+
+    def level_for(self, tw):
+        lv = 0
+        while lv + 1 < self.levels and (self.W >> (lv + 1)) >= tw:
+            lv += 1
+        return lv
+
+    def grab(self, tw):
+        """폭 tw 로 줄인 PIL 그림. 화면이 안 바뀌었으면 마지막 그림."""
+        c = self.c
+        from PIL import Image
+        lv = self.level_for(int(tw))
+        info = (c.c_byte * 64)()
+        res = c.c_void_p()
+        hr = self._call(self.dup, 8, c.c_long, c.c_uint(0 if lv in self.last else 200), c.byref(info), c.byref(res))
+        if hr == -2005270489:                              # DXGI_ERROR_WAIT_TIMEOUT — 바뀐 게 없음
+            if lv in self.last:
+                return self.last[lv]
+            raise OSError("첫 장을 못 받음")
+        if hr < 0:
+            raise OSError("AcquireNextFrame 0x%08X" % (hr & 0xFFFFFFFF))   # 잠금 화면·화면 모드 바뀜 등 — 새로 열어야 함
+        try:
+            tex = self._qi(res, "6f15aaf2-d208-4e89-9ab4-489535d34f9c")
+            try:
+                self._call(self.ctx, 46, None, self.mip, c.c_uint(0), c.c_uint(0), c.c_uint(0), c.c_uint(0), tex, c.c_uint(0), None)
+            finally:
+                self._rel(tex)
+        finally:
+            self._rel(res)
+            self._call(self.dup, 14, c.c_long)
+        self._call(self.ctx, 54, None, self.srv)           # 그래픽카드에서 반씩 줄인 단계들 만들기
+        lw, lh = max(1, self.W >> lv), max(1, self.H >> lv)
+        st = self.stage.get(lv)
+        if st is None:
+            t = self.TDESC(lw, lh, 1, 1, 87, 1, 0, 3, 0, 0x20000, 0)       # 읽기 전용(STAGING)
+            st = c.c_void_p()
+            self._hr(self.dev, 5, c.byref(t), None, c.byref(st))
+            self.stage[lv] = st
+        self._call(self.ctx, 46, None, st, c.c_uint(0), c.c_uint(0), c.c_uint(0), c.c_uint(0), self.mip, c.c_uint(lv), None)
+
+        class MAP(c.Structure):
+            _fields_ = [("p", c.c_void_p), ("rp", c.c_uint), ("dp", c.c_uint)]
+        m = MAP()
+        self._hr(self.ctx, 14, st, c.c_uint(0), c.c_uint(1), c.c_uint(0), c.byref(m))
+        try:
+            data = c.string_at(m.p, m.rp * lh)
+        finally:
+            self._call(self.ctx, 15, None, st, c.c_uint(0))
+        img = Image.frombuffer("RGB", (lw, lh), data, "raw", "BGRX", m.rp, 1)
+        if lw != tw:
+            img = img.resize((int(tw), max(1, lh * int(tw) // lw)), Image.BILINEAR)
+        else:
+            img = img.copy()
+        self.last = {lv: img}
+        return img
+
+    def close(self):
+        for o in list(self.stage.values()) + [self.srv, self.mip, self.dup, self.ctx, self.dev]:
+            self._rel(o)
+        self.stage, self.srv, self.mip, self.dup, self.ctx, self.dev = {}, None, None, None, None, None
+
+
+_DX = {"g": None, "next": 0.0, "why": ""}
+
+
+def grab_thumb(tw, use_dx=True):
+    """바둑판 칸 그림 — 그래픽카드(DXGI)로 찍고 줄임: 화면 갱신을 안 붙잡아 게임이 안 멈칫하고 CPU 도 1/5 (12-21 실측:
+    4K 에서 GDI 65ms·화면 멈춤 최대 56ms → DXGI 6.5ms·멈춤 없음). 안 되면(잠금 화면·HDR 등) 예전 GDI, 15초 뒤 다시 해 본다.
+    한 프로그램에 DXGI 복제는 하나만 되므로 칸 그림에만 쓴다 (큰 창 첫 화면은 GDI 그대로)."""
+    if use_dx and time.time() >= _DX["next"]:
+        try:
+            if _DX["g"] is None:
+                _DX["g"] = DxGrab()
+                log("칸 그림 찍기: 그래픽카드(DXGI)", "%dx%d" % (_DX["g"].W, _DX["g"].H))
+            return _DX["g"].grab(tw)
+        except Exception as e:
+            try:
+                if _DX["g"] is not None:
+                    _DX["g"].close()
+            except Exception:
+                pass
+            _DX["g"], _DX["next"] = None, time.time() + 15
+            if repr(e) != _DX["why"]:
+                _DX["why"] = repr(e)
+                log("칸 그림 DXGI 안 됨 → 예전 방식(GDI)", repr(e)[:160])
+    return grab_scaled(tw)
+
+
 def grab_scaled(tw, src=None):
     """주 모니터를 찍으면서 바로 폭 tw 로 곱게 줄인다 (HALFTONE). 윈도우 함수가 직접 하므로
     그동안 파이썬이 쉬지 않고 압축·전송을 동시에 할 수 있다 — 크게 보기 초당 장수를 올리려고."""
@@ -5556,7 +5774,7 @@ def run_agent(cfg):
                         k_.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
                         old_ = k_.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
                         try:
-                            shot = grab_scaled(int(cfg["thumb_w"])).convert("RGB")
+                            shot = grab_thumb(int(cfg["thumb_w"]), cfg.get("dx_grab", True)).convert("RGB")
                         finally:
                             k_.SetThreadDpiAwarenessContext(ctypes.c_void_p(old_))
                     except Exception:
@@ -5949,6 +6167,7 @@ def spot_rec_add(rec, x, y, b, now):
 
 
 SPOT_STAG = (1.0, 5.0)    # 자리 단추: PC 마다 차례로, 앞 PC 와 1~5초 랜덤 간격 (12-20 사용자 — 21대면 약 1분)
+SPOT_JIT = 0.0012         # 누를 때마다 자리를 화면 비율 ±0.12% 만큼 랜덤으로 비켜 누름 (12-21 — 4K 에서 ±4픽셀, FHD ±2픽셀: 작은 단추도 안 벗어남)
 
 
 def spot_plan(steps, targets, rnd=None):
@@ -5965,6 +6184,8 @@ def spot_plan(steps, targets, rnd=None):
         t = start
         for x, y, b, gap in steps:
             t += gap
+            x = min(1.0, max(0.0, x + rnd.uniform(-SPOT_JIT, SPOT_JIT)))    # 같은 점만 누르지 않게 (누름·뗌은 같은 점)
+            y = min(1.0, max(0.0, y + rnd.uniform(-SPOT_JIT, SPOT_JIT)))
             plan.append((round(t, 3), k, tid, {"t": "d", "b": b, "x": x, "y": y, "abs": 1}))
             plan.append((round(t + 0.06, 3), k, tid, {"t": "u", "b": b, "x": x, "y": y, "abs": 1}))
     plan.sort(key=lambda p: (p[0], p[1]))
@@ -6001,8 +6222,47 @@ def spot_play(steps, targets, send, sleep=time.sleep, rnd=None, stop=lambda: Fal
     return n
 
 
+CFG_BAK_DIR = os.path.join(HERE, "설정백업")
+_BAK = {"t": 0.0}
+
+
+def cfg_backups():
+    """설정 백업 파일들 — 새것부터."""
+    try:
+        return sorted((os.path.join(CFG_BAK_DIR, f) for f in os.listdir(CFG_BAK_DIR)
+                       if f.startswith("moonview_") and f.endswith(".json")), reverse=True)
+    except Exception:
+        return []
+
+
+def cfg_backup(force=False):
+    """moonview.json 을 바꾸기 전 모습으로 남긴다 — 10분에 한 번, 최근 5개 (12-21: 좌표·자리 단추가 날아갔던 사고 대비).
+    망가진 파일·바로 앞 백업과 똑같은 것은 남기지 않는다."""
+    if not force and time.time() - _BAK["t"] < 600:
+        return
+    _BAK["t"] = time.time()
+    try:
+        with open(CFG_PATH, "rb") as fp:
+            raw = fp.read()
+        json.loads(raw.decode("utf-8-sig"))
+        os.makedirs(CFG_BAK_DIR, exist_ok=True)
+        olds = cfg_backups()
+        if olds:
+            with open(olds[0], "rb") as fp:
+                if fp.read() == raw:
+                    return
+        fn = os.path.join(CFG_BAK_DIR, time.strftime("moonview_%Y%m%d_%H%M%S.json"))
+        with open(fn, "wb") as fp:
+            fp.write(raw)
+        for f in cfg_backups()[5:]:
+            os.remove(f)
+    except Exception as ex:
+        log("설정 백업 실패", repr(ex)[:120])
+
+
 def save_cfg_items(items):
-    """moonview.json 에 이 값들만 얹어 저장 (다른 값은 그대로)."""
+    """moonview.json 에 이 값들만 얹어 저장 (다른 값은 그대로). 바꾸기 전 모습은 설정백업 폴더에 (10분에 한 번)."""
+    cfg_backup()
     try:
         with open(CFG_PATH, encoding="utf-8") as fp:
             data = json.load(fp)
@@ -7307,6 +7567,64 @@ def run_view(cfg):
                 messagebox.showwarning("캡처", "폴더를 열 수 없습니다: %s" % ex, parent=d)
         pill(cb, "폴더 바꾸기…", cap_pick)
         pill(cb, "폴더 열기", cap_open)
+
+        rows[0] += 1                                       # 설정 백업 (12-21: 바꾸기 전 모습 최근 5개)
+        tk.Label(box, text="설정 백업", bg=DK["bg"], fg=DK["dim"], font=F, anchor="w").grid(row=rows[0], column=0, sticky="nw", padx=(0, 18), pady=(6, 0))
+        bf = tk.Frame(box, bg=DK["bg"])
+        bf.grid(row=rows[0], column=1, sticky="w")
+
+        def bak_restore():
+            lst = cfg_backups()
+            if not lst:
+                messagebox.showinfo("설정 백업", "아직 백업이 없습니다 — 설정을 바꾸면 바꾸기 전 모습이 자동으로 남습니다 (최근 5개).", parent=d)
+                return
+            w_ = tk.Toplevel(d, bg=DK["bg"])
+            w_.title("설정 되돌리기")
+            w_.transient(d)
+            w_.resizable(False, False)
+            tk.Label(w_, text="되돌릴 때를 고르세요 — 지금 설정도 먼저 백업해 둡니다.", bg=DK["bg"], fg=DK["fg"], font=F).pack(anchor="w", padx=16, pady=(14, 8))
+            for f in lst:
+                try:
+                    with open(f, encoding="utf-8-sig") as fp:
+                        dj = json.load(fp)
+                    n_ = sum(1 for x in (dj.get("spots") or []) if x)
+                    t_ = os.path.basename(f)[9:24]
+                    lab = "%s-%s-%s %s:%s   자리 단추 %d개 · 한 줄 %s칸" % (t_[0:4], t_[4:6], t_[6:8], t_[9:11], t_[11:13], n_, dj.get("cols", "?"))
+                except Exception:
+                    continue
+                r_ = tk.Frame(w_, bg=DK["bg"])
+                r_.pack(fill="x", padx=16, pady=2)
+                pill(r_, lab, lambda f=f: bak_apply(f, w_))
+            pill_btn(w_, "취소", w_.destroy).pack(anchor="e", padx=16, pady=(8, 14))
+            w_.grab_set()
+
+        def bak_apply(f, w_):
+            if not messagebox.askyesno("설정 되돌리기", "이 때의 설정으로 되돌리고 바둑판을 다시 켭니다.\n(지금 설정은 백업해 둡니다)", parent=w_):
+                return
+            try:
+                cfg_backup(True)
+                with open(f, encoding="utf-8-sig") as fp:
+                    dj = json.load(fp)
+                dj["spots_restored"] = True
+                with open(CFG_PATH, "w", encoding="utf-8") as fp:
+                    json.dump(dj, fp, ensure_ascii=False, indent=2)
+                log("설정 되돌림", os.path.basename(f))
+                __import__("subprocess").Popen([sys.executable, os.path.abspath(__file__)] + sys.argv[1:], cwd=HERE,
+                                 creationflags=0x00000008 | 0x00000200, close_fds=True)
+            except Exception as ex:
+                messagebox.showwarning("설정 되돌리기", "되돌리지 못했습니다: %s" % ex, parent=w_)
+                return
+            os._exit(0)
+
+        def bak_open():
+            try:
+                os.makedirs(CFG_BAK_DIR, exist_ok=True)
+                os.startfile(CFG_BAK_DIR)
+            except Exception as ex:
+                messagebox.showwarning("설정 백업", "폴더를 열 수 없습니다: %s" % ex, parent=d)
+        pill(bf, "되돌리기…", bak_restore)
+        pill(bf, "백업 폴더 열기", bak_open)
+        tk.Label(bf, text="바꾸기 전 모습 최근 5개 자동", bg=DK["bg"], fg=DK["dim"], font=FS).pack(side="left", padx=(4, 0))
         pill(cb, "처음 위치로", lambda: cap_set(cap_dir({})))
 
         rows[0] += 1
@@ -7565,6 +7883,9 @@ def run_view(cfg):
     spot = {"list": spot_norm(cfg.get("spots")), "open": bool(cfg.get("spot_open")), "rec": None, "busy": False,
             "btns": [], "drag": None, "mine": isinstance(cfg.get("spots"), list)}
     msel = {"ids": set(), "anchor": None, "drag": None, "arr": False, "arr_hit": None}   # arr = [칸 옮기기] 켬 (12-21)    # 바둑판에서 Ctrl·Shift·끌기로 고른 PC (12-21 사용자) — 있으면 자리 단추가 이 PC 들만 누른다
+    if cfg.get("spots_restored"):                          # [설정 되돌리기] 로 다시 켠 참 — 되돌린 자리 단추를 중계에 올린다
+        spot["mine"], spot["force_push"] = True, True
+        save_cfg_items({"spots_restored": False})
     spot_fr = tk.Frame(tabbar, bg=MVC["bar"])               # 위 줄 오른쪽 (켰을 때만)
     spot_tg = pill_btn(tabbar, "자리 단추 ▾", lambda: spot_fold(), font=("맑은 고딕", 10, "bold"))
     spot_tg.pack(side="right", padx=2, pady=3)
@@ -7610,6 +7931,10 @@ def run_view(cfg):
     def spot_recv(obj):
         """중계가 기억한 자리 단추를 받음. 중계에 아직 없으면(null) 이 PC 에서 저장한 게 있을 때만 올린다."""
         lst = obj.get("list") if isinstance(obj, dict) else None
+        if spot.pop("force_push", False):
+            spot_send()
+            log("자리 단추: 되돌린 것을 중계에 올림")
+            return
         if lst is None:
             if spot["mine"]:
                 spot_send()
@@ -10737,6 +11062,7 @@ def run_view(cfg):
         if not big["win"]:
             return
         W, H = big["W"], big["H"]
+        vid["res"] = (fr.width, fr.height)
         r = min(W / fr.width, H / fr.height)
         dw, dh = max(2, int(fr.width * r)), max(2, int(fr.height * r))
         disp = ((W - dw) // 2, (H - dh) // 2, dw, dh)
@@ -10897,6 +11223,7 @@ def run_view(cfg):
                 nv = fr.format.name == "nv12"              # 그래픽카드로 푼 장 — CPU 로 바꾸지 않고 그대로 올린다
                 if not nv and fr.format.name not in ("yuv420p", "yuvj420p"):
                     fr = fr.reformat(format="yuv420p")
+                vid["res"] = (fr.width, fr.height)
                 if g["tsz"] != (fr.width, fr.height, nv):
                     if g["tex"]:
                         sdl2.SDL_DestroyTexture(g["tex"])
@@ -11234,6 +11561,8 @@ def run_view(cfg):
                     except Exception:
                         pass
                 shown = vid["show"] is stm
+                if shown:                                  # 1:1 창 위에 보여 줄 연결 경로 (12-21)
+                    vid["route"] = "UDP 직통" if (vr and vr.next is not None and not stm.get("udp_off")) else "중계 TCP"
                 sm = None
                 if shown:                                  # 보는 동안만 잰다 (미리 받다 넘어오면 vid_start 가 새로 만든다)
                     sm = stm.get("sum")
@@ -12098,9 +12427,11 @@ def run_view(cfg):
         if time.time() - big["n_t"] >= 1:                  # 1초에 몇 장 그렸는지 큰 창 위에 보여 준다
             dt = time.time() - big["n_t"]
             if vid["live"]:
-                big["stat"].configure(text="TCP %d장/초 · %.1fMb" % (round(big["n_draw"] / dt), vid["bytes"] * 8 / dt / 1e6))
+                rs = vid.get("res")                        # 연결 경로 · 해상도 · 초당 장수 · 전송량 (12-21 — 버벅일 때 어디가 문제인지 보이게)
+                big["stat"].configure(text="%s · %s%d장/초 · %.1fMb/s" % (
+                    vid.get("route") or "영상", "%dx%d · " % rs if rs else "", round(big["n_draw"] / dt), vid["bytes"] * 8 / dt / 1e6))
             else:
-                big["stat"].configure(text="%d장/초" % round(big["n_draw"] / dt))
+                big["stat"].configure(text="사진 %d장/초" % round(big["n_draw"] / dt))
             vid["bytes"] = 0
             big["n_draw"], big["n_t"] = 0, time.time()
         now, pid = time.time(), big["pid"]

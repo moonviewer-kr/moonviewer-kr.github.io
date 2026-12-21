@@ -82,7 +82,7 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.210"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+VERSION = "20261210.211"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
 AGENT_VER = "20261210.200"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
@@ -7564,6 +7564,7 @@ def run_view(cfg):
     #    대상 = 칸마다 고른 PC (오른쪽 클릭 → 누를 PC 고르기). 안 골랐으면 켜진 PC 모두 (집 메인 PC(1번)·이 PC 는 빼고) ──
     spot = {"list": spot_norm(cfg.get("spots")), "open": bool(cfg.get("spot_open")), "rec": None, "busy": False,
             "btns": [], "drag": None, "mine": isinstance(cfg.get("spots"), list)}
+    msel = {"ids": set(), "anchor": None, "drag": None}    # 바둑판에서 Ctrl·Shift·끌기로 고른 PC (12-21 사용자) — 있으면 자리 단추가 이 PC 들만 누른다
     spot_fr = tk.Frame(tabbar, bg=MVC["bar"])               # 위 줄 오른쪽 (켰을 때만)
     spot_tg = pill_btn(tabbar, "자리 단추 ▾", lambda: spot_fold(), font=("맑은 고딕", 10, "bold"))
     spot_tg.pack(side="right", padx=2, pady=3)
@@ -7584,6 +7585,8 @@ def run_view(cfg):
         """칸 i 가 누를 켜진 PC 아이디들과 그 설명."""
         s_ = spot["list"][i] or {}
         with lock:
+            if msel["ids"]:                                # 바둑판에서 고른 PC 가 있으면 단추마다 정한 것보다 먼저
+                return [a["id"] for a in st["agents"] if a["online"] and a["id"] in msel["ids"]], "바둑판에서 고른 PC"
             if isinstance(s_.get("pcs"), list):
                 pcs = set(s_["pcs"])
                 return [a["id"] for a in st["agents"] if a["online"] and a["id"] in pcs], "고른 PC"
@@ -8014,6 +8017,8 @@ def run_view(cfg):
             d.destroy()
         BB("모두 체크 (1번 빼고)", lambda: set_all(True))
         BB("모두 빼기", lambda: set_all(False))
+        if msel["ids"]:
+            BB("바둑판에서 고른 %d대" % len(msel["ids"]), lambda: ([on.__setitem__(a["id"], a["id"] in msel["ids"]) for a in ags], paint_()))
         BB("기본으로 되돌리기", lambda: save(True))
         pill_btn(bar_, "취소", d.destroy).pack(side="right", padx=3)
         pill_btn(bar_, "저장", save, col=MVC["acc"], fg="#fff", font=("맑은 고딕", 10, "bold"), padx=16).pack(side="right", padx=3)
@@ -9234,8 +9239,75 @@ def run_view(cfg):
 
     def select(aid):
         sel[0] = aid
+        msel_paint()
+
+    def tile_edge(k):
+        """칸 테두리 색 — 바둑판에서 고른 칸 = 달빛 금색, 지금 고른 한 칸 = 빨강."""
+        return MVC["moon"] if k in msel["ids"] else SEL if k == sel[0] else BG
+
+    def msel_paint():
         for k, c in cells.items():
-            c["frame"].configure(highlightbackground=SEL if k == aid else BG)
+            c["frame"].configure(highlightbackground=tile_edge(k))
+
+    # ── 바둑판에서 여러 PC 고르기 (12-21 사용자: 윈도우 폴더처럼 Ctrl·Shift·끌기) — 고른 동안 자리 단추는 이 PC 들만 누른다.
+    #    한 번 누르기·두 번 눌러 열기는 예전 그대로. 위 줄 [고른 PC 몇 대 ✕] 를 누르면 풀린다. ──
+    msel_tag = pill_btn(tabbar, "", lambda: msel_set(set()), col=MVC["moon"], fg="#111", font=("맑은 고딕", 10, "bold"))
+
+    def msel_set(ids, say=True):
+        ids = set(ids)
+        changed = ids != msel["ids"]
+        msel["ids"] = ids
+        msel_paint()
+        if ids:
+            msel_tag.configure(text="고른 PC %d대  ✕" % len(ids))
+            pill_paint(msel_tag)
+            if not msel_tag.winfo_manager():
+                msel_tag.pack(side="left", padx=(14, 0), pady=3)
+        else:
+            msel_tag.pack_forget()
+        if changed:
+            spot_paint()                                   # 자리 단추의 '몇 대' 도 고른 PC 수로
+            if say:
+                spot_say("바둑판에서 %d대 고름 — 자리 단추가 이 PC 들만 누릅니다 (위 [고른 PC ✕] 로 풀기)" % len(ids) if ids
+                         else "바둑판 고르기 풀림 — 자리 단추는 단추마다 정한 PC 를 누릅니다", 6)
+
+    def tile_down(e, k):
+        ctrl, shift = e.state & 4, e.state & 1
+        msel["drag"] = {"x": e.x_root, "y": e.y_root, "on": False, "ctrl": ctrl, "base": set(msel["ids"])}
+        order = list(cells)
+        if shift and msel["anchor"] in order and k in order:   # Shift = 마지막으로 누른 칸부터 여기까지 (Ctrl+Shift = 더하기)
+            lo, hi = sorted((order.index(msel["anchor"]), order.index(k)))
+            msel_set((msel["ids"] if ctrl else set()) | set(order[lo:hi + 1]))
+            return "break"
+        msel["anchor"] = k
+        if ctrl:                                           # Ctrl = 하나씩 더하기·빼기
+            msel_set(msel["ids"] ^ {k})
+            return "break"
+        tile_click(k)
+
+    def tile_motion(e):
+        d = msel["drag"]
+        if not d:
+            return
+        if not d["on"] and abs(e.x_root - d["x"]) + abs(e.y_root - d["y"]) < 12:
+            return
+        d["on"] = True                                     # 끌기 = 끈 네모에 걸친 칸 모두 (Ctrl+끌기 = 더하기)
+        lx, hx = sorted((d["x"], e.x_root))
+        ly, hy = sorted((d["y"], e.y_root))
+        hit = set()
+        for k, c in cells.items():
+            f = c["frame"]
+            x, y = f.winfo_rootx(), f.winfo_rooty()
+            if x < hx and x + f.winfo_width() > lx and y < hy and y + f.winfo_height() > ly:
+                hit.add(k)
+        msel["ids"] = (d["base"] | hit) if d["ctrl"] else hit
+        msel_paint()
+
+    def tile_up(e):
+        d, msel["drag"] = msel["drag"], None
+        if d and d["on"]:
+            ids, msel["ids"] = msel["ids"], d["base"]
+            msel_set(ids)
 
     def stream_size():
         """Moonlight 창 크기 — 보는 PC 화면 안에 넉넉히 들어가게 (16:9, 짝수)."""
@@ -12076,8 +12148,7 @@ def run_view(cfg):
         rw, rh = (cfg.get("ratio") or [16, 9])[:2]
         ch = max(40, cw * int(rh) // max(1, int(rw)))
         for i, a in enumerate(agents):
-            fr = tk.Frame(grid, bg="#000", highlightthickness=3,
-                          highlightbackground=SEL if a["id"] == sel[0] else BG)
+            fr = tk.Frame(grid, bg="#000", highlightthickness=3, highlightbackground=tile_edge(a["id"]))
             fr.grid(row=i // cols, column=i % cols, padx=1, pady=1)
             blank = ImageTk.PhotoImage(Image.new("RGB", (cw, ch), "#000"))
             lbl = tk.Label(fr, image=blank, bg="#000", bd=0)
@@ -12089,8 +12160,10 @@ def run_view(cfg):
             for w in (lbl, cap):                           # 칸의 다른 곳은 예전 그대로 (두 번 누르면 창이 열림)
                 w.bind("<Enter>", lambda e, k=a["id"]: hover_enter(k))
                 w.bind("<Leave>", lambda e: hover_leave())
-                w.bind("<Button-1>", lambda e, k=a["id"]: tile_click(k))
-                w.bind("<Double-Button-1>", lambda e, k=a["id"]: None if cfg.get("one_click", False) else zoom_up(k))
+                w.bind("<Button-1>", lambda e, k=a["id"]: tile_down(e, k))     # 그냥 누르기는 예전 그대로 · Ctrl·Shift·끌기 = 여러 PC 고르기
+                w.bind("<B1-Motion>", tile_motion)
+                w.bind("<ButtonRelease-1>", tile_up)
+                w.bind("<Double-Button-1>", lambda e, k=a["id"]: None if cfg.get("one_click", False) or e.state & 5 else zoom_up(k))
                 w.bind("<Button-3>", lambda e, k=a["id"]: pc_menu(e, k))
             cells[a["id"]] = {"frame": fr, "lbl": lbl, "photo": blank, "cw": cw, "ch": ch}
         spot_paint()                                       # 자리 단추의 '몇 대' 도 새 PC 목록으로

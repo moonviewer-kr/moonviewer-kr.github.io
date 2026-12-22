@@ -82,8 +82,8 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.219"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
-AGENT_VER = "20261210.219"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
+VERSION = "20261210.224"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+AGENT_VER = "20261210.223"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
 
@@ -1375,6 +1375,47 @@ def ff_brief(f):
 
 HWP = {}
 LOWV = {"t": 0.0, "v": False}
+FULLV = {"t": 0.0, "v": False}
+
+
+def vram_full():
+    """그래픽 메모리가 92% 넘게 찼고 CPU 는 여유(80% 미만)인 PC — 1:1 화면을 그래픽카드 압축기 대신 CPU 로 압축한다.
+    12-14 no17: 8GB 중 7.6GB 찬 채 절전을 풀자 게임 화면이 1초 5~26번만 바뀜 (12-13 no9 실측: CPU 압축이 더 부드러웠다). 1분마다 다시 본다."""
+    if time.time() - FULLV["t"] < 60:
+        return FULLV["v"]
+    first = not FULLV["t"]
+    FULLV["t"] = time.time()
+    if not first:                                          # 다시 재는 건 뒤에서 — 재는 0.5초 동안 1:1 화면 보내기가 멈췄다 (1분마다 0.5초 멈춤 · F7·F8 순간 멈춤, 12-15)
+        threading.Thread(target=vram_measure, daemon=True).start()
+        return FULLV["v"]
+    vram_measure()
+    return FULLV["v"]
+
+
+def vram_measure():
+    try:
+        import ctypes
+        tot = hw_names(HWP).get("g_tot") or 0
+        used = (gpu_mem() or {}).get("ded", 0) / 1024
+        k = ctypes.windll.kernel32
+        FT = ctypes.c_ulonglong
+
+        def st_():
+            i, kk, uu = FT(), FT(), FT()
+            k.GetSystemTimes(ctypes.byref(i), ctypes.byref(kk), ctypes.byref(uu))
+            return i.value, kk.value + uu.value
+        a = st_()
+        time.sleep(0.25)
+        b = st_()
+        cpu = 100 * (1 - (b[0] - a[0]) / max(1, b[1] - a[1]))
+        v = bool(tot) and used >= tot * 0.92                # CPU 조건은 뺌 — no17(CPU 87~95%)이 그래픽카드 압축에 남아 1초 3~18장 (CPU 압축 땐 30장·멈춤 0.04초). CPU 가 90% 넘으면 15장으로 물러나니 게임을 크게 안 막는다 (12-14)
+        if v != FULLV["v"]:
+            log("그래픽 메모리 %.1f/%dGB · CPU %.0f%% →" % (used, tot, cpu), "1:1 화면 CPU 압축" if v else "그래픽카드 압축")
+        FULLV["v"] = v
+    except Exception:
+        FULLV["v"] = False
+
+
 def low_vram():
     """그래픽 메모리가 6GB 이하이고 85% 넘게 찬 PC (1660S·1060·1650 — 12-14 사용자 '버퍼링에 고생중'). 1분마다 다시 본다.
     이런 PC 는 화면이 안 바뀐 순간에도 1초 60번 같은 그림을 찍어 압축하던 것을 바뀐 그림만 하게 한다 (화질·크기는 그대로)."""
@@ -2263,7 +2304,7 @@ def vid_send(cfg, req):
             return any(c is not ctl and c["rate"] >= 30 for c in VID_CTLS)
 
         def pyx_now():
-            return way == "pyx" or (way == "auto" and time.time() < PYX_UNTIL[0])   # 그래픽 메모리가 차도 그래픽카드 압축 먼저 (12-21 no9 55~57장 ↔ CPU 27.5장, no4(AMD) 52~53 ↔ 28.8) — 1초 25장 안 나오면 아래 ff_pump 가 1시간 CPU 로
+            return way == "pyx" or (way == "auto" and (time.time() < PYX_UNTIL[0] or vram_full()))   # 12-22 되돌림: 2.19 에서 그래픽카드 압축 먼저로 바꾼 뒤 사용자 "어두워지고 깜빡" — 2.18 처럼
 
         def ff_can():
             return way == "auto" and not pyx_now() and ff_path() and any(time.time() - FF["bad"].get(ff_key(e), 0) >= 300 and ff_key(e) not in ff_never() for e in FF_OPTS)
@@ -2374,7 +2415,8 @@ def vid_send(cfg, req):
                 w, h = mw_, int(h0 * mw_ / w0)
             # 크기는 원래대로가 기본 (2560) — 1920 으로 줄였더니 리모트티보다 흐렸다 (12-13 사용자 '화질도 훨씬 좋고')
             e.width, e.height = w // 2 * 2, h // 2 * 2
-            e.pix_fmt, e.time_base, e.framerate = fmt, fractions.Fraction(1, fps), fps
+            fps_ = min(fps, 30) if name == "libx264" else fps   # CPU 압축은 1초 30장까지만 보낸다 — 60장이라 적으면 x264 가 장마다 양을 반만 써서 화질이 절반(실측 8.6Mb/s, 12-22 '흐릿')
+            e.pix_fmt, e.time_base, e.framerate = fmt, fractions.Fraction(1, fps_), fps_
             kb = int((kbps * 1.3 if pyx else kbps) * k_)   # ultrafast 는 같은 속도에서 조금 거칠어 — 회선은 여유 있어 양을 늘려 메운다
             e.bit_rate, e.gop_size, e.max_b_frames = kb * 1000, fps * 60, 0
             if fmt == "yuv420p":                           # BT.709 로 바꿔 넣으니 꼬리표도 — 없으면 큰 창 닫을 때 칸에 남기는 그림·GDI 그리기가 BT.601 로 풀어 색이 틀어진다 (12-14)
@@ -3127,6 +3169,16 @@ def do_input(ev):
                 gone.append(b)
         if gone:
             log("1:1 들어올 때 눌린 채였던 마우스 단추를 뗌", gone)
+        # 12-22 2.23 (사무실 '화면은 나오는데 클릭이 안 됨, 크롬 원격 들어갔다 나오면 됨'): 눌린 채 남은 Ctrl·Alt·Shift·윈도우 키도 뗀다.
+        # 실제로 눌린 것만 — Alt·윈도우 키는 그냥 떼면 메뉴·시작 메뉴가 열리니 빈 키(0xE8, 아무 뜻 없음)를 먼저 눌렀다 뗀다
+        held = [vk for vk in (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C) if u.GetAsyncKeyState(vk) & 0x8000]
+        if held:
+            if any(vk in (0xA4, 0xA5, 0x5B, 0x5C) for vk in held):
+                u.keybd_event(0xE8, 0, 0, 0)
+                u.keybd_event(0xE8, 0, 0x0002, 0)
+            for vk in held:
+                u.keybd_event(vk, u.MapVirtualKeyW(vk, 0) & 0xFF, 0x0002 | (0x0001 if vk in EXT_VK or vk in (0xA3, 0xA5, 0x5B, 0x5C) else 0), 0)
+            log("1:1 들어올 때 눌린 채였던 키를 뗌", ["%02X" % vk for vk in held])
     elif t == "k":
         vk = int(ev.get("v", 0)) & 0xFF
         if vk:
@@ -8357,16 +8409,78 @@ def run_view(cfg):
     lsty = ttk.Style(root)
     lsty.configure("Lst.Treeview", font=("맑은 고딕", 11), rowheight=30)
     lsty.configure("Lst.Treeview.Heading", font=("맑은 고딕", 11, "bold"))
-    LCOLS = (("upd", "업데이트", 125), ("no", "번호", 50), ("name", "설정이름", 440), ("addr_old", "기존 아이피", 135), ("addr", "접속 아이피", 125),
-             ("cpu_nm", "CPU", 160), ("cpu", "CPU 사용량", 100), ("gpu_nm", "그래픽카드", 200), ("gpu", "GPU 사용량", 100), ("gmem", "그래픽 메모리", 150),
-             ("mb_nm", "메인보드", 230),
-             ("disk", "Hdd 남은용량", 112), ("ram", "램 사용량", 118),
-             ("res", "해상도", 160), ("up", "컴퓨터 동작시간", 128), ("ver", "버전", 110), ("state", "상태", 55))
+    # 12-22 2.24 사용자: '업데이트' 칸은 필요 없음(자동 업데이트가 함) · 옆으로 많이 나가 한눈에 안 보여 민원 → 창 폭에 맞춰 칸을 줄이고,
+    # 사람이 칸 너비를 바꾸면 그 PC 에 기억해 다음부터 그대로 (moonview.json list_cols)
+    LCOLS = (("no", "번호", 50), ("name", "설정이름", 300), ("addr_old", "기존 IP", 115), ("addr", "접속 IP", 115),
+             ("cpu_nm", "CPU", 150), ("cpu", "CPU %", 90), ("gpu_nm", "그래픽카드", 170), ("gpu", "GPU %", 90), ("gmem", "그래픽 메모리", 140),
+             ("mb_nm", "메인보드", 170),
+             ("disk", "남은 용량", 100), ("ram", "램 사용량", 105),
+             ("res", "해상도", 130), ("up", "켜진 시간", 115), ("ver", "버전", 75), ("state", "상태", 55))
+    LMIN = {"name": 160, "mb_nm": 90, "cpu_nm": 90, "gpu_nm": 100}   # 창이 좁으면 이 칸들부터 줄인다 (글이 길어 잘려도 되는 칸)
+    lcol_mine = {k: int(v) for k, v in (cfg.get("list_cols") or {}).items() if isinstance(v, (int, float)) and k in dict((c, 1) for c, _, _ in LCOLS)}
     ltv = ttk.Treeview(lst_fr, columns=[c for c, _, _ in LCOLS], show="headings", style="Lst.Treeview",
                        selectmode="browse")
     for c, t, w in LCOLS:
         ltv.heading(c, text=t)
-        ltv.column(c, width=w, anchor="w" if c == "name" else "center", stretch=False)   # 칸이 화면 끝까지 늘어나지 않게
+        ltv.column(c, width=lcol_mine.get(c, w), anchor="w" if c == "name" else "center", stretch=False)   # 칸이 화면 끝까지 늘어나지 않게
+    lcol_set = {c: lcol_mine.get(c, w) for c, _, w in LCOLS}   # 마지막으로 맞춘 너비 — 이와 다르면 사람이 끌어 바꾼 것
+
+    def lcol_fit(e=None):
+        """사람이 안 바꾼 칸을 글 길이에 맞추고, 창보다 넓으면 긴 글 칸부터 줄여 옆으로 안 나가게."""
+        import tkinter.font as tkf
+        avail = ltv.winfo_width() - 4
+        if avail < 300:
+            return
+        fb, fn = tkf.Font(font=("맑은 고딕", 11, "bold")), tkf.Font(font=("맑은 고딕", 11))
+        rows = [ltv.item(k, "values") for k in ltv.get_children()]
+        want = {}
+        for i, (c, t, w) in enumerate(LCOLS):
+            if c in lcol_mine:
+                want[c] = lcol_mine[c]
+                continue
+            n = max([fb.measure(t)] + [fn.measure(str(r[i])) for r in rows if i < len(r)]) + 14
+            want[c] = min(n, 360 if c == "name" else 240)
+        over = sum(want.values()) - avail
+        for c in ("mb_nm", "gpu_nm", "cpu_nm", "name"):            # 설정이름은 가장 나중에 줄인다
+            if over <= 0:
+                break
+            if c in lcol_mine:
+                continue
+            cut = min(over, max(0, want[c] - LMIN[c]))
+            want[c] -= cut
+            over -= cut
+        free = [c for c, _, _ in LCOLS if c not in lcol_mine and c not in ("no", "state")]
+        tot = sum(want[c] for c in free)
+        if over > 0 and tot:                               # 그래도 넓으면(작은 화면) 나머지 칸을 같은 비율로 — 끝 글자가 조금 잘려도 옆으로는 안 나간다
+            k = max(0.5, (tot - over) / tot)
+            for c in free:
+                want[c] = int(want[c] * k)
+        for c, w in want.items():
+            if lcol_set.get(c) != w:
+                ltv.column(c, width=w)
+                lcol_set[c] = w
+
+    def lcol_saved(e=None):
+        """칸 너비를 끌어 바꿨으면 기억한다."""
+        ch = {c: int(ltv.column(c, "width")) for c, _, _ in LCOLS if int(ltv.column(c, "width")) != lcol_set.get(c)}
+        if ch:
+            lcol_mine.update(ch)
+            lcol_set.update(ch)
+            try:
+                save_cfg_items({"list_cols": dict(lcol_mine)})
+            except Exception:
+                pass
+            log("메인 리스트 칸 너비 기억", ch)
+
+    lfit = {"w": 0, "n": -1}
+
+    def lcol_refit(e=None):                                 # 창 폭이 바뀌거나 처음 줄이 찼을 때만 (5초마다 칸이 출렁이지 않게)
+        w, n = ltv.winfo_width(), len(ltv.get_children())
+        if (w, n) != (lfit["w"], lfit["n"]):
+            lfit.update(w=w, n=n)
+            lcol_fit()
+
+    ltv.bind("<Configure>", lambda e: root.after(200, lcol_refit), add="+")
     lsb = ttk.Scrollbar(lst_fr, orient="vertical", command=ltv.yview)
     ltv.configure(yscrollcommand=lsb.set)
     lsb.pack(side="right", fill="y")
@@ -8387,8 +8501,7 @@ def run_view(cfg):
             x = stats.get(a["id"]) or {}
             res = x.get("res")
             need = a["online"] and ver_tuple(a.get("ver")) < ver_tuple(AGENT_VER)   # 게임 PC 쪽 코드가 옛 것
-            vals = ("⬆ 업데이트 필요" if need else ("최신" if a["online"] else ""),
-                    "%s번" % a["no"] if a["no"] else "", "  " + a["name"], a.get("addr_old", ""), a.get("addr", ""),
+            vals = ("%s번" % a["no"] if a["no"] else "", "  " + a["name"], a.get("addr_old", ""), a.get("addr", ""),
                     x.get("cpu_nm", ""), "%d%%" % x["cpu"] if "cpu" in x else "",
                     x.get("gpu_nm", ""), "%d%%" % x["g_use"] if "g_use" in x else "",
                     ("%.1f / %dGB (%d%%)" % (x["g_mem"], x["g_tot"], round(100 * x["g_mem"] / x["g_tot"])))   # 꽉 찬 PC 는 게임 창을 줄일 후보 (12-14)
@@ -8409,27 +8522,10 @@ def run_view(cfg):
                 ltv.delete(k)
         for i, a in enumerate(ags):                          # 순서도 번호대로
             ltv.move(a["id"], "", i)
-
-    def update_one(aid):
-        from tkinter import messagebox
-        with lock:
-            a = next((x for x in st["agents"] if x["id"] == aid), None)
-        if not a or not a["online"]:
-            return
-        if ver_tuple(a.get("ver")) < ver_tuple(UPDATE_MIN):
-            messagebox.showwarning("업데이트", "%s 는 옛 버전이라 여기서 못 바꿉니다.\n그 PC 에서 업데이트 한 줄을 한 번 실행해 주세요."
-                                   % a["name"], parent=root)
-            return
-        if not st["sock"] or not messagebox.askyesno(
-                "업데이트", "%s 만 최신 MoonView 로 바꿀까요?\n(몇 초 꺼졌다가 다시 붙습니다)" % a["name"], parent=root):
-            return
-        try:
-            with slock:
-                send_msg(st["sock"], T_UPDATE, json.dumps({"ids": [aid]}).encode("utf-8"))
-            status.configure(text="%s 업데이트 보내는 중…" % a["name"])
-            hold[0] = time.time() + 10
-        except Exception as e:
-            messagebox.showerror("업데이트", "보내지 못했습니다: %r" % e, parent=root)
+        if not lfit.get("ok") and any(stats.get(a["id"]) for a in ags):   # 상태가 처음 들어오면 글 길이에 맞춰 한 번
+            lfit["ok"] = True
+            lfit["n"] = -1
+        lcol_refit()
 
     def drop_pc(aid):
         """조종만 하는 PC(Manager 회사 PC 등)를 바둑판에서 뺀다 — 그 PC 는 화면 보내기를 끄고 다시 켜지지 않는다
@@ -8591,18 +8687,17 @@ def run_view(cfg):
             m.grab_release()
 
     def lst_click(e):
-        row, col = ltv.identify_row(e.y), ltv.identify_column(e.x)
+        row = ltv.identify_row(e.y)
         if row:
             select(row)
-            if col == "#1" and str(ltv.set(row, "upd")).startswith("⬆"):   # 업데이트가 필요한 줄만
-                root.after(0, lambda: update_one(row))
+        lcol_saved()
 
     ltv.bind("<ButtonRelease-1>", lst_click)
     def lst_dbl(e):
         row, col = ltv.identify_row(e.y), ltv.identify_column(e.x)
-        if not row or col == "#1":
+        if not row:
             return
-        if col in ("#2", "#3"):                            # 번호·설정이름 칸은 바꾸기 (12-14)
+        if col in ("#1", "#2"):                            # 번호·설정이름 칸은 바꾸기 (12-14)
             rename_dialog(row)
         else:
             zoom_up(row)
@@ -10484,7 +10579,7 @@ def run_view(cfg):
             return
         if ver_tuple(a.get("ver")) < ver_tuple(FILE_VER):
             messagebox.showinfo("MoonView", "%s 은(는) 옛 버전이라 파일을 주고받을 수 없습니다.\\n"
-                                            "[메인 리스트] 에서 그 PC 의 '⬆ 업데이트 필요' 를 눌러 주세요." % a["name"])
+                                            "자동 업데이트(30분 안)가 된 뒤 다시 해 주세요." % a["name"])
             return
         old = fwins.get(aid)
         if old is not None and old.winfo_exists():
@@ -11223,6 +11318,11 @@ def run_view(cfg):
                 if not nv and fr.format.name not in ("yuv420p", "yuvj420p"):
                     fr = fr.reformat(format="yuv420p")
                 vid["res"] = (fr.width, fr.height)
+                cs_ = int(fr.colorspace or 0)              # 색 꼬리표대로 그린다 — 엔비디아 압축은 BT.601(5)로 만드는데 BT.709 로 그려 화면이 어둡게 깜빡였다 (12-22 2.19 뒤)
+                ym = 0 if int(fr.color_range or 0) == 2 else (1 if cs_ in (5, 6) else 2)   # SDL: 0 JPEG(전체 밝기) · 1 BT.601 · 2 BT.709
+                if g.get("ym") != ym:
+                    sdl2.SDL_SetYUVConversionMode(ym)
+                    g["ym"], g["tsz"] = ym, None           # 그리는 쪽이 만들 때 정하는 경우도 있어 새로 만든다
                 if g["tsz"] != (fr.width, fr.height, nv):
                     if g["tex"]:
                         sdl2.SDL_DestroyTexture(g["tex"])

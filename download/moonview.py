@@ -82,8 +82,8 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.228"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
-AGENT_VER = "20261210.228"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
+VERSION = "20261210.234"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+AGENT_VER = "20261210.234"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
 
@@ -1377,6 +1377,47 @@ HWP = {}
 LOWV = {"t": 0.0, "v": False}
 
 
+FULLV = {"t": 0.0, "v": False}
+
+
+def vram_full():
+    """그래픽 메모리가 92% 넘게 찼고 CPU 는 여유(80% 미만)인 PC — 1:1 화면을 그래픽카드 압축기 대신 CPU 로 압축한다.
+    12-14 no17: 8GB 중 7.6GB 찬 채 절전을 풀자 게임 화면이 1초 5~26번만 바뀜 (12-13 no9 실측: CPU 압축이 더 부드러웠다). 1분마다 다시 본다."""
+    if time.time() - FULLV["t"] < 60:
+        return FULLV["v"]
+    first = not FULLV["t"]
+    FULLV["t"] = time.time()
+    if not first:                                          # 다시 재는 건 뒤에서 — 재는 0.5초 동안 1:1 화면 보내기가 멈췄다 (1분마다 0.5초 멈춤 · F7·F8 순간 멈춤, 12-15)
+        threading.Thread(target=vram_measure, daemon=True).start()
+        return FULLV["v"]
+    vram_measure()
+    return FULLV["v"]
+
+
+def vram_measure():
+    try:
+        import ctypes
+        tot = hw_names(HWP).get("g_tot") or 0
+        used = (gpu_mem() or {}).get("ded", 0) / 1024
+        k = ctypes.windll.kernel32
+        FT = ctypes.c_ulonglong
+
+        def st_():
+            i, kk, uu = FT(), FT(), FT()
+            k.GetSystemTimes(ctypes.byref(i), ctypes.byref(kk), ctypes.byref(uu))
+            return i.value, kk.value + uu.value
+        a = st_()
+        time.sleep(0.25)
+        b = st_()
+        cpu = 100 * (1 - (b[0] - a[0]) / max(1, b[1] - a[1]))
+        v = bool(tot) and used >= tot * 0.92                # CPU 조건은 뺌 — no17(CPU 87~95%)이 그래픽카드 압축에 남아 1초 3~18장 (CPU 압축 땐 30장·멈춤 0.04초). CPU 가 90% 넘으면 15장으로 물러나니 게임을 크게 안 막는다 (12-14)
+        if v != FULLV["v"]:
+            log("그래픽 메모리 %.1f/%dGB · CPU %.0f%% →" % (used, tot, cpu), "1:1 화면 CPU 압축" if v else "그래픽카드 압축")
+        FULLV["v"] = v
+    except Exception:
+        FULLV["v"] = False
+
+
 def low_vram():
     """그래픽 메모리가 6GB 이하이고 85% 넘게 찬 PC (1660S·1060·1650 — 12-14 사용자 '버퍼링에 고생중'). 1분마다 다시 본다.
     이런 PC 는 화면이 안 바뀐 순간에도 1초 60번 같은 그림을 찍어 압축하던 것을 바뀐 그림만 하게 한다 (화질·크기는 그대로)."""
@@ -1511,6 +1552,7 @@ def vu_fec_fix(n, got, par):
 VID_LV = [(1.0, 0, 60), (0.85, 0, 60), (0.72, 0, 60), (0.6, 0, 60), (0.5, 0, 60), (0.42, 0, 60),
           (0.4, 1920, 30), (0.32, 1920, 30), (0.25, 1600, 20)]
 VID_LV_OLD = [0, 3, 6, 8]                                  # 옛 4단계 번호(lv) → 새 단계 — 옛 바둑판이 보낸 것
+VID_ABR = False   # 바둑판 자동 화질 조절 — 12-23 끔: 단계 0↔1 을 몇 초마다 오가며 그때마다 게임 PC 가 압축 방식을 바꿔 멈춤·흐림·안 돌아옴 (사용자 '흐릿해지고 돌아오지도 않고'). SUNAI 처럼 늘 원래 화질·그래픽카드 60장
 VID_LV_SMALL = 6                                           # 크기를 1920 으로 줄이는 첫 단계 (게임 PC 가 압축을 못 따라갈 때 스스로)
 
 
@@ -2128,7 +2170,7 @@ def vid_send(cfg, req):
                         ctl["rate_own"] = r_
                         if d.get("ab"):
                             ctl["ab"] = True
-                        if "lv" in d or "lv2" in d:
+                        if ("lv" in d or "lv2" in d) and VID_ABR:   # 12-23 자동 화질 조절 끔 — 옛 바둑판이 단계를 보내도 따르지 않는다
                             lv_ = lv_msg(d)
                             if lv_ != ctl["lv_own"]:
                                 log("화질 단계", ctl["lv_own"], "→", lv_, "(바둑판이 밀린다고 함)" if lv_ > ctl["lv_own"] else "(여유 생김)")
@@ -2264,7 +2306,7 @@ def vid_send(cfg, req):
             return any(c is not ctl and c["rate"] >= 30 for c in VID_CTLS)
 
         def pyx_now():
-            return way == "pyx" or (way == "auto" and time.time() < PYX_UNTIL[0])   # 12-23 사용자 '22대 전부 바꿔': 그래픽 메모리가 차도 그래픽카드 압축 60장 (SUNAI 처럼, no1 실측 57장·PC CPU 같음). 1초 25장도 안 나오는 PC 만 1시간 CPU   # 12-22 되돌림: 2.19 에서 그래픽카드 압축 먼저로 바꾼 뒤 사용자 "어두워지고 깜빡" — 2.18 처럼
+            return way == "pyx" or (way == "auto" and (time.time() < PYX_UNTIL[0] or vram_full()))   # 12-23 밤: 2.27 의 '늘 그래픽카드 60장'은 장당 데이터 0.66→0.20Mb 로 흐려지고 0.2초 멈춤이 늘어(분당 0→11) 되돌림 — 그래픽 메모리 92%↑면 CPU 압축(30장·선명)
 
         def ff_can():
             return way == "auto" and not pyx_now() and ff_path() and any(time.time() - FF["bad"].get(ff_key(e), 0) >= 300 and ff_key(e) not in ff_never() for e in FF_OPTS)
@@ -2307,7 +2349,7 @@ def vid_send(cfg, req):
                         dda_close(pp[0])
                     pstart = st["pstart"] = None
                 if ctl["rate"] >= 30 and not gdi:
-                    if not ff_can():                       # 그래픽카드 직접이 안 되는 PC (AMD·인텔) — PyAV 를 뒤에서 열고, 열리면 넘긴다
+                    if not ff_can() or ctl["lv"] >= 1 or ctl["lv_me"] >= 1:   # 그래픽카드 직접이 안 되는 PC · 바둑판이 화질을 낮춤(그래픽카드 직접은 압축 양을 못 바꿈) — PyAV 를 뒤에서 열고, 열리면 넘긴다. 12-23 2.27 에서 낮춘 단계를 안 봐서 그래픽카드 직접 ↔ 가벼운 방식을 0.4초마다 오감(no16 10장/초·클릭 늦음)
                         if not pstart:
                             pres = {}
                             pstart = threading.Thread(target=lambda: pres.update(p=pyav_open()), daemon=True)
@@ -3146,6 +3188,41 @@ def tgt_high(ev):
         return True
 
 
+FG = {"t": 0.0}
+
+
+def fg_first(ev):
+    """누를 자리의 창이 앞 창이 아니면 먼저 앞으로 올린다 — 12-23 사용자 '한 번 누르면 안 먹고 한 번 더 눌러야 먹는다':
+    뒤에 있던 게임 창은 첫 클릭을 창 올리기에만 쓰고 버린다. 빈 키(0xE8, 아무 뜻 없음)를 눌렀다 떼야 윈도우가 앞 창 바꾸기를 허락한다."""
+    import ctypes
+    from ctypes import wintypes as W
+    u = ctypes.windll.user32
+    try:
+        pt = W.POINT(int(min(1.0, max(0.0, float(ev["x"]))) * (u.GetSystemMetrics(0) - 1)),
+                     int(min(1.0, max(0.0, float(ev["y"]))) * (u.GetSystemMetrics(1) - 1)))
+        u.WindowFromPoint.restype = u.GetAncestor.restype = u.GetForegroundWindow.restype = ctypes.c_void_p
+        u.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        hw = u.WindowFromPoint(pt)
+        root = u.GetAncestor(hw, 2) if hw else None
+        fg = u.GetForegroundWindow()
+        if not root or root == fg or (fg and u.GetAncestor(fg, 2) == root):
+            return
+        u.keybd_event(0xE8, 0, 0, 0)
+        u.keybd_event(0xE8, 0, 0x0002, 0)
+        u.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        ok = u.SetForegroundWindow(root)
+        t0 = time.perf_counter()
+        while time.perf_counter() - t0 < 0.08 and u.GetForegroundWindow() != root:
+            time.sleep(0.005)
+        if time.time() - FG["t"] > 10:                     # 너무 자주 쓰지 않게 10초에 한 줄
+            FG["t"] = time.time()
+            nm = ctypes.create_unicode_buffer(128)
+            u.GetClassNameW(ctypes.c_void_p(root), nm, 128)
+            log("누를 창이 뒤에 있어 먼저 앞으로 올림", nm.value, "됨" if u.GetForegroundWindow() == root else "안 됨(%s)" % ok, "%.0fms" % ((time.perf_counter() - t0) * 1000))
+    except Exception as e:
+        log("앞으로 올리기 실패", repr(e)[:80])
+
+
 def do_input(ev):
     """보는 쪽이 큰 창에서 한 조작을 이 PC 에서 그대로 한다. x·y 는 화면 비율(0~1) — 주 모니터 기준."""
     if ev.get("t") == "leave":
@@ -3159,6 +3236,8 @@ def do_input(ev):
         agent_clip_in(ev)
         return
     CLIP["inp"] = time.time()
+    if t == "d" and "x" in ev and ROLE == "agent" and not IS_SYS[0]:
+        fg_first(ev)
     if (t not in ("d", "u", "w", "m", "k") or IS_SYS[0] or ROLE != "agent" or tgt_high(ev)) and inp_send(ev):   # SYSTEM 누르기 도우미가 대신 누른다 (관리자 창만)
         return
     input_desk()
@@ -11427,13 +11506,12 @@ def run_view(cfg):
                 if n_ > 0:
                     p["x"], p["t_chg"] = max(0, p["x"] - n_), time.time()
             x = p["x"]
-        return min(len(VID_LV) - 1, abr["lv"] + x)
+        return min(len(VID_LV) - 1, abr["lv"] + x) if VID_ABR else 0
 
     def abr_eval(stm, w8, iq):
         """1초마다 감도 조절 (12-17 새로): 장이 길에서 밀리나(보낸 때 → 받은 때) · UDP 로 장을 잃었나 · 이 PC 에서 밀리나(받은 때 → 풀 때).
         크게 밀리면 두 칸, 조금 밀리기 시작하면(두 번 연달아) 한 칸 내린다 — 렉이 커지기 전에. 깨끗하면 8초마다 한 칸 올리고,
         올리자마자 또 밀리면 다음엔 두 배 오래 기다린다 (오락가락하며 렉 나지 않게). 한 칸은 압축 양 10~15% 라 눈에 잘 안 띈다."""
-        import queue
         now = time.time()
         # 화질이 떨어져도 렉은 안 됨 (12-15 사용자) — 평소 흔들림은 6~10ms 라 문턱을 낮게 잡는다
         dec_ = w8["dsum"] / w8["dn"] if w8.get("dn") else 0.0
@@ -11448,23 +11526,14 @@ def run_view(cfg):
             stm["lost0"], stm["lag0"] = vr_.st["lost"], vr_.st.get("lag", 0)
         mild = w8["nmax"] > 0.10 or lost_ > 0              # 길이 막히기 시작 (가끔 한 장 늦는 건 두 번 연달아일 때만)
         abr["mild"] = abr.get("mild", 0) + 1 if mild else 0
-        if w8["lmax"] > 0.20 and now - abr["t_flush"] >= 3.0 and now - stm.get("shown_t", 0.0) >= 2.5:   # 이 PC 에 쌓인 장은 버리고 새 키 장부터 — 쌓인 만큼 늦게 보이던 것을 바로 끊는다 (연 뒤 2.5초는 안 함 — 12-23 연 직후 버렸다가 화면이 멈춰 '클릭 안 됨')
+        if w8["lmax"] > 0.20 and now - abr["t_flush"] >= 3.0 and now - stm.get("shown_t", 0.0) >= 2.5:   # 이 PC 에 장이 쌓임 — 쌓인 장은 그리지 않고 풀기만 해서 바로 따라잡는다 (연 뒤 2.5초는 안 함)
             abr["t_flush"] = now
-            keep, n_ = [], 0
-            while True:
-                try:
-                    it_ = iq.get_nowait()
-                except queue.Empty:
-                    break
-                if it_[0] == T_VID:
-                    n_ += 1
-                else:
-                    keep.append(it_)
-            for it_ in keep:
-                iq.put(it_)
-            stm["skip"] = stm["skip_t"] = now
-            vid_rate(stm, stm["rate"], key=1)
-            log("밀린 장 %d개 버리고 새 키 장부터" % n_)
+            n_ = sum(1 for it_ in list(iq.queue) if it_[0] == T_VID)
+            if n_:                                         # 12-23 전엔 버리고 새 키 장을 기다렸다 — 게임 PC 가 압축을 다시 켜느라 2~3초 멈춤('쓰는 중 멈춤'), 0개여도 기다렸다
+                stm["catch"] = n_
+                log("밀린 장 %d개 — 그리지 않고 풀기만 해서 따라잡음" % n_)
+        if not VID_ABR:                                    # 자동 화질 조절 끔 (12-23)
+            return
         aid_ = stm.get("aid")
         p_ = abr_pc(aid_)
         top_ = len(VID_LV) - 1
@@ -11727,15 +11796,10 @@ def run_view(cfg):
                         stm["b0"], stm["b1"], stm["bt"] = stm.get("b1", d_), d_, now
                     stm["b1"] = min(stm["b1"], d_)
                     qn = max(0.0, d_ - min(stm["b0"], stm["b1"])) / 1000
-                if stm.get("skip"):                        # 밀린 장을 버린 뒤 — 키 장이 올 때까지 풀지 않는다
-                    if not h264_key(body):
-                        if now - stm.get("skip_t", 0.0) >= 1.0:   # 1초 안에 키 장이 안 옴 — 다시 달라고 (게임 PC 가 요청을 못 받으면 키 장은 60초 뒤라 화면이 멈춘 채였다, 12-23)
-                            stm["skip_t"] = now
-                            vid_rate(stm, stm["rate"], key=1)
-                            log("키 장이 안 와서 다시 달라고 함")
-                        continue
-                    stm["skip"] = False
-                if shown and stm.get("ab_ok"):             # 화질 자동 조절 재기
+                catch = stm.get("catch", 0)
+                if catch:                                  # 밀린 장 따라잡는 중 — 마지막 장만 그린다 (재기에도 안 넣는다 — 따라잡는 장은 원래 늦다)
+                    stm["catch"] = catch - 1
+                if shown and stm.get("ab_ok") and not catch:             # 화질 자동 조절 재기
                     w8 = stm.get("w8")
                     if not w8:
                         w8 = stm["w8"] = {"t": now, "nmin": 9.0, "nmax": 0.0, "lmin": 9.0, "lmax": 0.0}
@@ -11788,7 +11852,7 @@ def run_view(cfg):
                     sm["fr"] += len(frames)
                 if not shown or not stm["alive"]:
                     continue
-                if now - last_draw < 0.1 and not iq.empty():   # 밀려 있으면 그리기는 건너뛰고 따라잡는다
+                if stm.get("catch") or (now - last_draw < 0.1 and not iq.empty()):   # 밀려 있으면 그리기는 건너뛰고 따라잡는다
                     continue
                 last_draw = now
                 try:

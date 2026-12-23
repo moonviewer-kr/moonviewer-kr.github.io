@@ -82,8 +82,8 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.227"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
-AGENT_VER = "20261210.227"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
+VERSION = "20261210.228"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+AGENT_VER = "20261210.228"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
 
@@ -2229,10 +2229,9 @@ def vid_send(cfg, req):
                             pass
                         log("그래픽카드 압축이 1초 %.0f장뿐 — 1시간 동안 CPU 압축(리모트티 방식)으로" % per)
                         return
-                if want_key():                             # UDP 로 장을 잃음 — ffmpeg 는 도중에 키 장을 못 만들어 다시 켠다 (그동안 가벼운 방식이 잇는다)
-                    if time.time() - w5.get("rs", 0) > 3:
-                        log("UDP 화면: 키 장 다시 — 그래픽카드 압축 다시 시작")
-                        return
+                if time.time() - w5.get("rs", 0) > 3 and want_key():   # 바둑판이 장을 버림·UDP 로 잃음 — ffmpeg 는 도중에 키 장을 못 만들어 다시 켠다 (그동안 가벼운 방식이 잇는다). 켠 지 3초 안의 요청은 버리지 않고 3초 뒤 처리 (12-23 버렸더니 키 장이 60초 뒤라 화면 멈춤)
+                    log("키 장 다시 — 그래픽카드 압축 다시 시작")
+                    return
                 if ctl["rate"] < 30 and way == "auto":     # 미리 받기로 내려감 — ffmpeg(그래픽 메모리 250~350MB)를 끄고 가벼운 방식으로
                     return
                 if ctl["lv"] >= 1 and way == "auto":       # 바둑판이 밀린다고 함 — 압축 양·크기를 바로 바꿀 수 있는 쪽(PyAV)으로
@@ -11449,7 +11448,7 @@ def run_view(cfg):
             stm["lost0"], stm["lag0"] = vr_.st["lost"], vr_.st.get("lag", 0)
         mild = w8["nmax"] > 0.10 or lost_ > 0              # 길이 막히기 시작 (가끔 한 장 늦는 건 두 번 연달아일 때만)
         abr["mild"] = abr.get("mild", 0) + 1 if mild else 0
-        if w8["lmax"] > 0.20 and now - abr["t_flush"] >= 3.0:   # 이 PC 에 쌓인 장은 버리고 새 키 장부터 — 쌓인 만큼 늦게 보이던 것을 바로 끊는다
+        if w8["lmax"] > 0.20 and now - abr["t_flush"] >= 3.0 and now - stm.get("shown_t", 0.0) >= 2.5:   # 이 PC 에 쌓인 장은 버리고 새 키 장부터 — 쌓인 만큼 늦게 보이던 것을 바로 끊는다 (연 뒤 2.5초는 안 함 — 12-23 연 직후 버렸다가 화면이 멈춰 '클릭 안 됨')
             abr["t_flush"] = now
             keep, n_ = [], 0
             while True:
@@ -11463,7 +11462,7 @@ def run_view(cfg):
                     keep.append(it_)
             for it_ in keep:
                 iq.put(it_)
-            stm["skip"] = True
+            stm["skip"] = stm["skip_t"] = now
             vid_rate(stm, stm["rate"], key=1)
             log("밀린 장 %d개 버리고 새 키 장부터" % n_)
         aid_ = stm.get("aid")
@@ -11682,6 +11681,10 @@ def run_view(cfg):
                     except Exception:
                         pass
                 shown = vid["show"] is stm
+                if shown and not stm.get("shown_t"):       # 1:1 로 보이기 시작한 때 — 여는 순간 잠깐 쌓이는 장으로 '밀린 장 버리기'를 하지 않게 (12-23)
+                    stm["shown_t"] = time.time()
+                elif not shown:
+                    stm["shown_t"] = 0.0
                 if shown:                                  # 1:1 창 위에 보여 줄 연결 경로 (12-21)
                     vid["route"] = "UDP 직통" if (vr and vr.next is not None and not stm.get("udp_off")) else "중계 TCP"
                 sm = None
@@ -11726,6 +11729,10 @@ def run_view(cfg):
                     qn = max(0.0, d_ - min(stm["b0"], stm["b1"])) / 1000
                 if stm.get("skip"):                        # 밀린 장을 버린 뒤 — 키 장이 올 때까지 풀지 않는다
                     if not h264_key(body):
+                        if now - stm.get("skip_t", 0.0) >= 1.0:   # 1초 안에 키 장이 안 옴 — 다시 달라고 (게임 PC 가 요청을 못 받으면 키 장은 60초 뒤라 화면이 멈춘 채였다, 12-23)
+                            stm["skip_t"] = now
+                            vid_rate(stm, stm["rate"], key=1)
+                            log("키 장이 안 와서 다시 달라고 함")
                         continue
                     stm["skip"] = False
                 if shown and stm.get("ab_ok"):             # 화질 자동 조절 재기

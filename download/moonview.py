@@ -82,8 +82,8 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.224"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
-AGENT_VER = "20261210.223"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
+VERSION = "20261210.227"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+AGENT_VER = "20261210.227"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
 
@@ -1375,45 +1375,6 @@ def ff_brief(f):
 
 HWP = {}
 LOWV = {"t": 0.0, "v": False}
-FULLV = {"t": 0.0, "v": False}
-
-
-def vram_full():
-    """그래픽 메모리가 92% 넘게 찼고 CPU 는 여유(80% 미만)인 PC — 1:1 화면을 그래픽카드 압축기 대신 CPU 로 압축한다.
-    12-14 no17: 8GB 중 7.6GB 찬 채 절전을 풀자 게임 화면이 1초 5~26번만 바뀜 (12-13 no9 실측: CPU 압축이 더 부드러웠다). 1분마다 다시 본다."""
-    if time.time() - FULLV["t"] < 60:
-        return FULLV["v"]
-    first = not FULLV["t"]
-    FULLV["t"] = time.time()
-    if not first:                                          # 다시 재는 건 뒤에서 — 재는 0.5초 동안 1:1 화면 보내기가 멈췄다 (1분마다 0.5초 멈춤 · F7·F8 순간 멈춤, 12-15)
-        threading.Thread(target=vram_measure, daemon=True).start()
-        return FULLV["v"]
-    vram_measure()
-    return FULLV["v"]
-
-
-def vram_measure():
-    try:
-        import ctypes
-        tot = hw_names(HWP).get("g_tot") or 0
-        used = (gpu_mem() or {}).get("ded", 0) / 1024
-        k = ctypes.windll.kernel32
-        FT = ctypes.c_ulonglong
-
-        def st_():
-            i, kk, uu = FT(), FT(), FT()
-            k.GetSystemTimes(ctypes.byref(i), ctypes.byref(kk), ctypes.byref(uu))
-            return i.value, kk.value + uu.value
-        a = st_()
-        time.sleep(0.25)
-        b = st_()
-        cpu = 100 * (1 - (b[0] - a[0]) / max(1, b[1] - a[1]))
-        v = bool(tot) and used >= tot * 0.92                # CPU 조건은 뺌 — no17(CPU 87~95%)이 그래픽카드 압축에 남아 1초 3~18장 (CPU 압축 땐 30장·멈춤 0.04초). CPU 가 90% 넘으면 15장으로 물러나니 게임을 크게 안 막는다 (12-14)
-        if v != FULLV["v"]:
-            log("그래픽 메모리 %.1f/%dGB · CPU %.0f%% →" % (used, tot, cpu), "1:1 화면 CPU 압축" if v else "그래픽카드 압축")
-        FULLV["v"] = v
-    except Exception:
-        FULLV["v"] = False
 
 
 def low_vram():
@@ -2304,7 +2265,7 @@ def vid_send(cfg, req):
             return any(c is not ctl and c["rate"] >= 30 for c in VID_CTLS)
 
         def pyx_now():
-            return way == "pyx" or (way == "auto" and (time.time() < PYX_UNTIL[0] or vram_full()))   # 12-22 되돌림: 2.19 에서 그래픽카드 압축 먼저로 바꾼 뒤 사용자 "어두워지고 깜빡" — 2.18 처럼
+            return way == "pyx" or (way == "auto" and time.time() < PYX_UNTIL[0])   # 12-23 사용자 '22대 전부 바꿔': 그래픽 메모리가 차도 그래픽카드 압축 60장 (SUNAI 처럼, no1 실측 57장·PC CPU 같음). 1초 25장도 안 나오는 PC 만 1시간 CPU   # 12-22 되돌림: 2.19 에서 그래픽카드 압축 먼저로 바꾼 뒤 사용자 "어두워지고 깜빡" — 2.18 처럼
 
         def ff_can():
             return way == "auto" and not pyx_now() and ff_path() and any(time.time() - FF["bad"].get(ff_key(e), 0) >= 300 and ff_key(e) not in ff_never() for e in FF_OPTS)
@@ -3135,6 +3096,57 @@ def agent_cmd(t):
         log("자리 단추 명령 실패", t, repr(e)[:120])
 
 
+TGT = {"pid": {}, "seen": set()}                          # 누를 창의 프로그램이 관리자로 도나 (pid → (관리자, 이름, 잰 때))
+
+
+def tgt_high(ev):
+    """이 조작이 갈 창(마우스는 누를 자리 밑, 키는 앞 창)이 관리자·SYSTEM 프로그램이면 True — 모르면 True(도우미로).
+    12-22 2.25 사용자: '몇몇 클라는 그 PC 에서 관리자 권한으로 실행해야만 클릭이 된다' — 관리자로 안 켠 클라는
+    SYSTEM 도우미가 누른 것이 안 먹었다. 그런 창은 수신(관리자)이 직접 누른다 (12-16 도우미 전처럼)."""
+    import ctypes
+    from ctypes import wintypes as W
+    u, k = ctypes.windll.user32, ctypes.windll.kernel32
+    try:
+        if "x" in ev:
+            pt = W.POINT(int(min(1.0, max(0.0, float(ev["x"]))) * (u.GetSystemMetrics(0) - 1)),
+                         int(min(1.0, max(0.0, float(ev["y"]))) * (u.GetSystemMetrics(1) - 1)))
+            hw = u.WindowFromPoint(pt)
+        else:
+            hw = u.GetForegroundWindow()
+        if not hw:
+            return True
+        hw = u.GetAncestor(hw, 2) or hw                    # GA_ROOT
+        pid = W.DWORD()
+        u.GetWindowThreadProcessId(hw, ctypes.byref(pid))
+        pid = pid.value
+        c = TGT["pid"].get(pid)
+        if not c or time.time() - c[2] > 30:
+            high, nm = True, "?"
+            k.OpenProcess.restype = ctypes.c_void_p
+            h = k.OpenProcess(0x1000, False, pid)         # PROCESS_QUERY_LIMITED_INFORMATION — 읽기만
+            if h:
+                try:
+                    buf, n = ctypes.create_unicode_buffer(520), W.DWORD(520)
+                    if k.QueryFullProcessImageNameW(ctypes.c_void_p(h), 0, buf, ctypes.byref(n)):
+                        nm = os.path.basename(buf.value)
+                    tok = ctypes.c_void_p()
+                    if ctypes.windll.advapi32.OpenProcessToken(ctypes.c_void_p(h), 0x0008, ctypes.byref(tok)):   # TOKEN_QUERY
+                        el, rl = W.DWORD(), W.DWORD()
+                        if ctypes.windll.advapi32.GetTokenInformation(tok, 20, ctypes.byref(el), 4, ctypes.byref(rl)):   # TokenElevation
+                            high = bool(el.value)
+                        k.CloseHandle(tok)
+                finally:
+                    k.CloseHandle(ctypes.c_void_p(h))
+            c = TGT["pid"][pid] = (high, nm, time.time())
+        if pid not in TGT["seen"]:                         # 프로그램마다 한 번만 기록
+            TGT["seen"].add(pid)
+            log("누를 창", c[1], "pid", pid, "관리자" if c[0] else "보통 권한", "→", "도우미(SYSTEM)가 누름" if c[0] else "수신이 직접 누름")
+        return c[0]
+    except Exception as e:
+        log("누를 창 알아보기 실패", repr(e)[:80])
+        return True
+
+
 def do_input(ev):
     """보는 쪽이 큰 창에서 한 조작을 이 PC 에서 그대로 한다. x·y 는 화면 비율(0~1) — 주 모니터 기준."""
     if ev.get("t") == "leave":
@@ -3148,7 +3160,7 @@ def do_input(ev):
         agent_clip_in(ev)
         return
     CLIP["inp"] = time.time()
-    if inp_send(ev):                                       # SYSTEM 누르기 도우미가 대신 누른다
+    if (t not in ("d", "u", "w", "m", "k") or IS_SYS[0] or ROLE != "agent" or tgt_high(ev)) and inp_send(ev):   # SYSTEM 누르기 도우미가 대신 누른다 (관리자 창만)
         return
     input_desk()
     import ctypes
@@ -6217,22 +6229,20 @@ def spot_rec_add(rec, x, y, b, now):
     rec["t"] = now
 
 
-SPOT_STAG = (1.0, 5.0)    # 자리 단추: PC 마다 차례로, 앞 PC 와 1~5초 랜덤 간격 (12-20 사용자 — 21대면 약 1분)
+SPOT_SPAN = 8.0           # 자리 단추: PC 마다 0~8초 안 랜덤한 때에 시작 — 다 누르기까지 10초 안 (12-23 사용자 '1분은 길다, 10초 안에 조금씩 랜덤'. 전엔 1~5초 간격 차례로 약 1분)
 SPOT_JIT = 0.0012         # 누를 때마다 자리를 화면 비율 ±0.12% 만큼 랜덤으로 비켜 누름 (12-21 — 4K 에서 ±4픽셀, FHD ±2픽셀: 작은 단추도 안 벗어남)
 
 
 def spot_plan(steps, targets, rnd=None):
-    """PC 순서를 섞고 앞 PC 와 1~5초 랜덤 간격으로 시작 — 각 PC 는 등록한 자리들을 등록한 간격대로.
+    """PC 마다 0~SPOT_SPAN 초 안 랜덤한 때에 시작 — 각 PC 는 등록한 자리들을 등록한 간격대로.
     (시각(초), PC, 누름/뗌) 을 시각 순으로, 그리고 섞은 PC 순서를 돌려준다."""
     import random
     rnd = rnd or random.SystemRandom()
     order = list(targets)
     rnd.shuffle(order)
-    plan, start = [], 0.0
+    plan = []
     for k, tid in enumerate(order):
-        if k:
-            start += rnd.uniform(*SPOT_STAG)
-        t = start
+        t = rnd.uniform(0.0, SPOT_SPAN) if len(order) > 1 else 0.0
         for x, y, b, gap in steps:
             t += gap
             x = min(1.0, max(0.0, x + rnd.uniform(-SPOT_JIT, SPOT_JIT)))    # 같은 점만 누르지 않게 (누름·뗌은 같은 점)
@@ -6244,7 +6254,7 @@ def spot_plan(steps, targets, rnd=None):
 
 
 def spot_play(steps, targets, send, sleep=time.sleep, rnd=None, stop=lambda: False, on_pc=None):
-    """자리 단추 실행 — PC 마다 1~5초 랜덤 간격으로 차례로 같은 비율 자리를 누름·뗌. 누른 횟수를 돌려준다.
+    """자리 단추 실행 — PC 마다 0~8초 안 랜덤한 때에 같은 비율 자리를 누름·뗌. 누른 횟수를 돌려준다.
     stop() 이 참이 되면 거기서 멈춘다 (누른 것은 떼고). on_pc(몇 번째, 전체) = 그 PC 를 누르기 시작할 때."""
     plan, order = spot_plan(steps, targets, rnd)
     n, now, begun, down = 0, 0.0, set(), {}
@@ -8182,6 +8192,18 @@ def run_view(cfg):
             ag_ = {a["id"]: a for a in st["agents"]}
         names = ", ".join(ag_[k]["name"] if k in ag_ else k for k in ids[:8]) + (" 외 %d대" % (len(ids) - 8) if len(ids) > 8 else "")
         cmd = s_.get("cmd")
+        if cmd and how == "바둑판에서 고른 PC":           # 12-22 사용자 '재시작 눌러도 전부 재시작 안 한다' — 바둑판에 고른 칸이 남아 있으면 그 PC 만 갔다
+            with lock:
+                all_ = [a["id"] for a in st["agents"] if a["online"] and not copy_skip(a)]
+            if len(all_) > len(ids):
+                r = messagebox.askyesnocancel("자리 단추", "'%s' 을(를) 어디에 보낼까요?\n\n"
+                                              "예 → 켜진 PC 전부 %d대 (1번 집 메인 PC 는 빼고)\n"
+                                              "아니요 → 바둑판에서 고른 %d대만 (%s)" % (s_["name"], len(all_), len(ids), names), parent=root)
+                if r is None:
+                    return
+                if r:
+                    ids, how = all_, "1번(집 메인 PC) 빼고 켜진 PC 모두"
+                    names = ", ".join(ag_[k]["name"] if k in ag_ else k for k in ids[:8]) + (" 외 %d대" % (len(ids) - 8) if len(ids) > 8 else "")
         if cmd:
             old = [k for k in ids if k in ag_ and ver_tuple(ag_[k].get("ver")) < ver_tuple(SPOT_CMD_VER)]
             warn = {"reboot": "컴퓨터를 다시 켭니다 — 켜져 있는 게임도 모두 꺼집니다.\n자동 로그인이 안 된 PC 는 로그인 화면에서 멈춥니다.",
@@ -8196,12 +8218,12 @@ def run_view(cfg):
             log("자리 단추 명령", i + 1, cmd, len(ids), "대", how)
             spot_say("'%s' 보냄 (%d대)" % (s_["name"], len(ids)), 6)
             return
-        secs = sum(g for _, _, _, g in s_["steps"]) + (len(ids) - 1) * sum(SPOT_STAG) / 2
-        if not messagebox.askyesno("자리 단추", "'%s' 를 %d대에서 누를까요?\n(%s: %s)\n\nPC 마다 %.0f~%.0f초 랜덤 간격으로 한 대씩 차례로 누릅니다.\n자리 %d개 · 다 누르기까지 약 %.0f초\n(누르는 중에 자리 단추를 다시 누르면 멈출 수 있습니다)" % (
-                s_["name"], len(ids), how, names, SPOT_STAG[0], SPOT_STAG[1], len(s_["steps"]), secs), parent=root):
+        secs = sum(g for _, _, _, g in s_["steps"]) + (SPOT_SPAN if len(ids) > 1 else 0)
+        if not messagebox.askyesno("자리 단추", "'%s' 를 %d대에서 누를까요?\n(%s: %s)\n\nPC 마다 0~%.0f초 안에서 조금씩 다른 때에 누릅니다.\n자리 %d개 · 다 누르기까지 %.0f초 안\n(누르는 중에 자리 단추를 다시 누르면 멈출 수 있습니다)" % (
+                s_["name"], len(ids), how, names, SPOT_SPAN, len(s_["steps"]), secs + 1), parent=root):
             return
         spot["busy"], spot["stop"] = True, False
-        log("자리 단추 누름", i + 1, s_["name"], len(ids), "대", how, "차례로 %.0f~%.0f초" % SPOT_STAG)
+        log("자리 단추 누름", i + 1, s_["name"], len(ids), "대", how, "0~%.0f초 안 랜덤" % SPOT_SPAN)
         spot_say("'%s' 누르는 중… (0/%d대)" % (s_["name"], len(ids)), 600)
 
         def go():

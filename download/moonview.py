@@ -82,8 +82,8 @@ FILE_VER = "20261210.19"    # 이 버전부터 수신 PC 가 파일을 주고받
 T_VUPDATE = 9               # 중계 → 누른 바둑판: 새 moonview.py (바둑판도 스스로 바꾸고 다시 켠다)
 BIG_Q, BIG_SEC, BIG_MAXW = 75, 0.1, 2560    # 크게 보기 화질·간격 (큰 창이 열려 있는 동안만)
 MAX_MSG = 8 * 1024 * 1024
-VERSION = "20261210.234"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
-AGENT_VER = "20261210.234"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
+VERSION = "20261210.235"      # 수신 PC 가 조작을 받을 수 있는 버전인지 바둑판이 알아보는 표시
+AGENT_VER = "20261210.235"   # 수신(게임 PC) 쪽 코드가 마지막으로 바뀐 버전 — [메인 리스트] 에서 이보다 옛 PC 만 초록 '업데이트 필요'
 UPDATE_MIN = "20261210.8"   # 이 버전부터 [모두 업데이트] 를 받을 수 있다 (그 전 버전은 bat 로 한 번 직접)
 VIEW_UPDATE_MIN = "20261210.9"   # 바둑판(보는 쪽)도 [모두 업데이트] 로 같이 바뀌는 버전
 
@@ -3188,41 +3188,6 @@ def tgt_high(ev):
         return True
 
 
-FG = {"t": 0.0}
-
-
-def fg_first(ev):
-    """누를 자리의 창이 앞 창이 아니면 먼저 앞으로 올린다 — 12-23 사용자 '한 번 누르면 안 먹고 한 번 더 눌러야 먹는다':
-    뒤에 있던 게임 창은 첫 클릭을 창 올리기에만 쓰고 버린다. 빈 키(0xE8, 아무 뜻 없음)를 눌렀다 떼야 윈도우가 앞 창 바꾸기를 허락한다."""
-    import ctypes
-    from ctypes import wintypes as W
-    u = ctypes.windll.user32
-    try:
-        pt = W.POINT(int(min(1.0, max(0.0, float(ev["x"]))) * (u.GetSystemMetrics(0) - 1)),
-                     int(min(1.0, max(0.0, float(ev["y"]))) * (u.GetSystemMetrics(1) - 1)))
-        u.WindowFromPoint.restype = u.GetAncestor.restype = u.GetForegroundWindow.restype = ctypes.c_void_p
-        u.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-        hw = u.WindowFromPoint(pt)
-        root = u.GetAncestor(hw, 2) if hw else None
-        fg = u.GetForegroundWindow()
-        if not root or root == fg or (fg and u.GetAncestor(fg, 2) == root):
-            return
-        u.keybd_event(0xE8, 0, 0, 0)
-        u.keybd_event(0xE8, 0, 0x0002, 0)
-        u.SetForegroundWindow.argtypes = [ctypes.c_void_p]
-        ok = u.SetForegroundWindow(root)
-        t0 = time.perf_counter()
-        while time.perf_counter() - t0 < 0.08 and u.GetForegroundWindow() != root:
-            time.sleep(0.005)
-        if time.time() - FG["t"] > 10:                     # 너무 자주 쓰지 않게 10초에 한 줄
-            FG["t"] = time.time()
-            nm = ctypes.create_unicode_buffer(128)
-            u.GetClassNameW(ctypes.c_void_p(root), nm, 128)
-            log("누를 창이 뒤에 있어 먼저 앞으로 올림", nm.value, "됨" if u.GetForegroundWindow() == root else "안 됨(%s)" % ok, "%.0fms" % ((time.perf_counter() - t0) * 1000))
-    except Exception as e:
-        log("앞으로 올리기 실패", repr(e)[:80])
-
-
 def do_input(ev):
     """보는 쪽이 큰 창에서 한 조작을 이 PC 에서 그대로 한다. x·y 는 화면 비율(0~1) — 주 모니터 기준."""
     if ev.get("t") == "leave":
@@ -3236,8 +3201,6 @@ def do_input(ev):
         agent_clip_in(ev)
         return
     CLIP["inp"] = time.time()
-    if t == "d" and "x" in ev and ROLE == "agent" and not IS_SYS[0]:
-        fg_first(ev)
     if (t not in ("d", "u", "w", "m", "k") or IS_SYS[0] or ROLE != "agent" or tgt_high(ev)) and inp_send(ev):   # SYSTEM 누르기 도우미가 대신 누른다 (관리자 창만)
         return
     input_desk()
